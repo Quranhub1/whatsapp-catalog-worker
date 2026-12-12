@@ -1,8 +1,8 @@
 {
-  "name": "kshs-whatsapp-catalog",
+  "name": "whatsapp-catalog-worker",
   "version": "1.0.0",
   "private": true,
-  "description": "Cloudflare Worker for the KSHS WhatsApp Catalog",
+  "description": "WhatsApp Business Cloud API integration for JOES Technologies",
   "scripts": {
     "dev": "npx wrangler dev",
     "deploy": "npx wrangler deploy"
