@@ -1,0 +1,10 @@
+{
+  "name": "kshs-whatsapp-catalog",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cloudflare Worker for the KSHS WhatsApp Catalog",
+  "scripts": {
+    "dev": "npx wrangler dev",
+    "deploy": "npx wrangler deploy"
+  }
+}
