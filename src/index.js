@@ -127,11 +127,11 @@ async function sendApiMessage(request, env) {
   }
 
   const recipient = typeof input.to === "string"
-    ? input.to.replace(/[+\\s()-]/g, "")
+    ? input.to.replace(/[+\s()-]/g, "")
     : "";
   const message = typeof input.message === "string" ? input.message.trim() : "";
 
-  if (!/^\\d{8,15}$/.test(recipient)) {
+  if (!/^\d{8,15}$/.test(recipient)) {
     return Response.json(
       { error: "The 'to' field must be an international phone number containing 8–15 digits." },
       { status: 400, headers: JSON_HEADERS },
