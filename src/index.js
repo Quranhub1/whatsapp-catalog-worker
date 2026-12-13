@@ -425,7 +425,8 @@ async function generateAiReply(sql, question, env) {
     return null;
   }
 }
-\nasync function processCustomerMessage(sql, message, env, phoneNumberId) {
+
+async function processCustomerMessage(sql, message, env, phoneNumberId) {
   const phone = message.from;
   const incomingText = getMessageText(message);
   if (!phone || !incomingText) return;
