@@ -152,7 +152,7 @@ const SERVICE_OPTIONS = {
 
 function buildMenu(customerName) {
   const safeName = typeof customerName === "string"
-    ? customerName.replace(/[\\r\\n\\t]+/g, " ").replace(/\\s+/g, " ").trim().slice(0, 120)
+    ? customerName.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120)
     : "";
   return [
     safeName ? "👋 Hello " + safeName + "!" : "👋 Hello there!",
@@ -174,7 +174,7 @@ function buildMenu(customerName) {
     "",
     "JOES TECHNOLOGIES",
     "Healthcare with precision and care.",
-  ].join("\\n");
+  ].join("\n");
 }
 
 function findServiceOption(text) {
@@ -211,10 +211,10 @@ async function getServiceResponse(sql, serviceName) {
         row.price === null ? "Pricing: Please contact us for a quotation." : "Price: " + (row.currency || "") + " " + row.price,
         "Status: " + (row.is_available ? "Available" : "Currently unavailable"),
         row.website_url || "",
-      ].filter(Boolean).join("\\n")),
+      ].filter(Boolean).join("\n")),
       "",
       "Tell us your requirements so we can confirm the right solution and quotation.",
-    ].join("\\n\\n");
+    ].join("\n\n");
   }
   return [
     "💻 " + serviceName,
@@ -223,7 +223,7 @@ async function getServiceResponse(sql, serviceName) {
     "",
     "Please describe what you need, and the JOES TECHNOLOGIES team can prepare a quotation.",
     "Website: https://joestechnologies.linkpc.net/",
-  ].join("\\n");
+  ].join("\n");
 }
 
 function normalizeCommand(value) {
@@ -369,9 +369,9 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   } else if (mentionedService) {
     await saveConversation(sql, phone, customerName, "idle");
     reply = await getServiceResponse(sql, mentionedService);
-  } else if (/^\\d+$/.test(command)) {
+  } else if (/^\d+$/.test(command)) {
     await saveConversation(sql, phone, customerName, "idle");
-    reply = "Please choose a valid option from 1 to 5.\\n\\n" + buildMenu(customerName);
+    reply = "Please choose a valid option from 1 to 5.\n\n" + buildMenu(customerName);
   } else if (["browse", "categories", "services", "software", "catalogue", "catalog"].includes(command)) {
     await saveConversation(sql, phone, customerName, "idle");
     reply = await listOfferings(sql);
