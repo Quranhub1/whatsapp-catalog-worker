@@ -199,7 +199,7 @@ function buildMenu(customerName) {
     "🌐 Website: https://joestechnologies.linkpc.net/",
     "",
     "JOES TECHNOLOGIES",
-    "Healthcare with precision and care.",
+    "Services with precision and care.",
   ].join("\n");
 }
 
@@ -415,7 +415,7 @@ async function generateAiReply(sql, question, env) {
       "You are Joes Catalog, the WhatsApp customer-support and sales assistant for JOES TECHNOLOGIES.",
       "Represent the company professionally, accurately, and concisely. Use clear, friendly language and occasional suitable emoji.",
       "Company website: https://joestechnologies.linkpc.net/",
-      "Company slogan: Healthcare with precision and care.",
+      "Company slogan: Services with precision and care.",
       "Services we currently offer: website development, SEO services, WhatsApp chat automation, business workflow automation, AI chatbot integration, and custom software development including tailored school and pharmacy systems.",
       "Approved public starting prices (UGX): " + JSON.stringify(SERVICE_PRICING),
       "Additional pricing terms: " + PRICING_TERMS,
