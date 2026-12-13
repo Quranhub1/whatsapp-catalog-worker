@@ -142,19 +142,27 @@ async function sendApiMessage(request, env) {
   }
 }
 
-const MENU = [
-  "Welcome to JOES TECHNOLOGIES — Joes Catalog.",
-  "",
-  "Reply with a number:",
-  "1. Browse services and software",
-  "2. Search the catalogue",
-  "3. View our software projects",
-  "4. Send an enquiry or request a quote",
-  "",
-  "You can also type a service or project name at any time.",
-  "Website: http://joestechnologies.linkpc.net/",
-].join("\n");
+function buildMenu(customerName) {
+  const safeName = typeof customerName === "string"
+    ? customerName.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120)
+    : "";
+  const greeting = safeName ? "Hello " + safeName + "!" : "Hello there!";
 
+  return [
+    greeting,
+    "",
+    "Welcome to JOES TECHNOLOGIES — Joes Catalog.",
+    "",
+    "Reply with a number:",
+    "1. Browse services and software",
+    "2. Search the catalogue",
+    "3. View our software projects",
+    "4. Send an enquiry or request a quote",
+    "",
+    "You can also type a service or project name at any time.",
+    "Website: https://joestechnologies.linkpc.net/",
+  ].join("\n");
+}
 function normalizeCommand(value) {
   return value.toLowerCase().trim().replace(/[.!?]+$/g, "");
 }
@@ -282,7 +290,7 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   let reply;
   if (["hi", "hello", "hey", "start", "menu", "help"].includes(command)) {
     await saveConversation(sql, phone, customerName, "idle");
-    reply = MENU;
+    reply = buildMenu(customerName);
   } else if (["1", "browse", "categories", "services", "software", "browse services"].includes(command)) {
     await saveConversation(sql, phone, customerName, "idle");
     reply = await listOfferings(sql);
