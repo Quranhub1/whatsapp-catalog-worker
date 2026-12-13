@@ -155,15 +155,15 @@ const SERVICE_PRICING = {
     "Starter website: UGX 750,000 — up to 5 pages, responsive layout, contact form, and basic on-page SEO.",
     "Business website: UGX 1,500,000 — up to 10 pages, content management, WhatsApp contact integration, and analytics setup.",
     "E-commerce website: UGX 2,800,000 — product catalogue, cart, and checkout integration; payment-provider fees are extra.",
-  ].join("\\n"),
+  ].join("\n"),
   "SEO Services": [
     "SEO setup: UGX 300,000 one-time — basic technical/on-page audit, metadata, sitemap, and Google Search Console setup.",
     "Ongoing SEO: UGX 250,000 per month — monitoring, on-page improvements, technical checks, and a monthly report.",
-  ].join("\\n"),
+  ].join("\n"),
   "WhatsApp Chat Automation": [
     "Basic WhatsApp automation: UGX 800,000 setup — welcome/menu flows, FAQs, service information, and enquiry capture.",
     "AI-powered WhatsApp assistant: UGX 1,500,000 setup — natural-language answers grounded in approved business information, plus enquiry routing.",
-  ].join("\\n"),
+  ].join("\n"),
   "Business Automation & AI Chatbots": "Business workflow automation and standalone AI chatbots: from UGX 1,000,000, after reviewing the workflow and integrations.",
   "Custom Software Development": "Custom software development: from UGX 2,500,000. School and pharmacy management systems are scoped and quoted individually; no feature or delivery date is promised before requirements are reviewed.",
 };
@@ -174,7 +174,7 @@ const PRICING_TERMS = [
   "Website maintenance is available from UGX 100,000 per month, depending on update frequency and support scope.",
   "Never guarantee Google rankings, sales, response accuracy beyond the approved knowledge base, or delivery dates before technical review.",
   "For work outside the stated package scope, ask for requirements and offer a tailored quotation. Do not invent discounts.",
-].join("\\n");
+].join("\n");
 
 function buildMenu(customerName) {
   const safeName = typeof customerName === "string"
@@ -226,7 +226,7 @@ async function getServiceResponse(sql, serviceName) {
       "",
       "Tell us your requirements if you would like a tailored quotation.",
       "🌐 https://joestechnologies.linkpc.net/",
-    ].join("\\n");
+    ].join("\n");
   }
   const option = Object.values(SERVICE_OPTIONS).find((item) => item.name === serviceName);
   const keyword = option?.keyword || serviceName;
