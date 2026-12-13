@@ -453,7 +453,10 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   ];
   const selectedService = /^[1-5]$/.test(command) ? serviceNames[Number(command) - 1] : null;
   const mentionedService = findServiceOption(incomingText);
-  if (["hi", "hello", "hey", "start", "menu", "help", "0"].includes(command)) {
+  if (/https?:\/\/call\.whatsapp\.com\/video\//i.test(incomingText)) {
+    await saveConversation(sql, phone, customerName, "idle");
+    reply = "I received your WhatsApp video-call link. I cannot join a call automatically from this chat. Please tell us what you need here, or message us to arrange a suitable time.";
+  } else if (["hi", "hello", "hey", "start", "menu", "help", "0"].includes(command)) {
     await saveConversation(sql, phone, customerName, "idle");
     reply = buildMenu(customerName);
   } else if (selectedService) {
@@ -461,7 +464,8 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
     reply = await getServiceResponse(sql, selectedService);
   } else if (mentionedService) {
     await saveConversation(sql, phone, customerName, "idle");
-    reply = await getServiceResponse(sql, mentionedService);
+    reply = await generateAiReply(sql, incomingText, env)
+      || await getServiceResponse(sql, mentionedService);
   } else if (/^\d+$/.test(command)) {
     await saveConversation(sql, phone, customerName, "idle");
     reply = "Please choose a valid option from 1 to 5.\n\n" + buildMenu(customerName);
@@ -487,7 +491,8 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
     reply = "Thank you. Your enquiry has been recorded for the JOES TECHNOLOGIES team. We will follow up with you on WhatsApp.";
   } else {
     await saveConversation(sql, phone, customerName, "idle");
-    reply = await searchCatalogue(sql, incomingText.slice(0, 120));
+    reply = await generateAiReply(sql, incomingText, env)
+      || await searchCatalogue(sql, incomingText.slice(0, 120));
   }
 
   const result = await sendWhatsAppMessage(
