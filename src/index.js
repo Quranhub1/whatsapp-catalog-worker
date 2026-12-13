@@ -47,11 +47,11 @@ function getMessageText(message) {
 
 async function sendWhatsAppMessage(phoneNumberId, token, to, body, env) {
   const version = env.GRAPH_API_VERSION || "v27.0";
-  const endpoint = \`https://graph.facebook.com/\${version}/\${phoneNumberId}/messages\`;
+  const endpoint = `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
   const response = await fetch(endpoint, {
     method: "POST",
     headers: {
-      authorization: \`Bearer \${token}\`,
+      authorization: `Bearer ${token}`,
       "content-type": "application/json",
     },
     body: JSON.stringify({
@@ -105,9 +105,9 @@ async function sendApiMessage(request, env) {
     });
   }
 
-  const recipient = typeof input.to === "string" ? input.to.replace(/[+\\s()-]/g, "") : "";
+  const recipient = typeof input.to === "string" ? input.to.replace(/[+\s()-]/g, "") : "";
   const message = typeof input.message === "string" ? input.message.trim() : "";
-  if (!/^\\d{8,15}$/.test(recipient)) {
+  if (!/^\d{8,15}$/.test(recipient)) {
     return Response.json({
       error: "The 'to' field must be an international phone number containing 8–15 digits.",
     }, { status: 400, headers: JSON_HEADERS });
@@ -153,113 +153,113 @@ const MENU = [
   "",
   "You can also type a service or project name at any time.",
   "Website: http://joestechnologies.linkpc.net/",
-].join("\\n");
+].join("\n");
 
 function normalizeCommand(value) {
   return value.toLowerCase().trim().replace(/[.!?]+$/g, "");
 }
 
 async function saveConversation(sql, phone, name, state) {
-  await sql\`
+  await sql`
     INSERT INTO whatsapp_conversations (whatsapp_number, customer_name, state, updated_at)
-    VALUES (\${phone}, \${name || null}, \${state}, NOW())
+    VALUES (${phone}, ${name || null}, ${state}, NOW())
     ON CONFLICT (whatsapp_number) DO UPDATE SET
       customer_name = COALESCE(EXCLUDED.customer_name, whatsapp_conversations.customer_name),
       state = EXCLUDED.state,
       updated_at = NOW()
-  \`;
+  `;
 }
 
 async function listOfferings(sql) {
-  const rows = await sql\`
+  const rows = await sql`
     SELECT p.name, p.description, p.item_type, p.price, p.currency,
            p.is_available, p.website_url, c.name AS category_name
     FROM products p
     LEFT JOIN categories c ON c.id = p.category_id
     ORDER BY c.name, p.name
     LIMIT 20
-  \`;
+  `;
   if (!rows.length) return "The catalogue is currently empty. Please contact JOES TECHNOLOGIES directly.";
   return [
     "JOES TECHNOLOGIES — Services and software",
     "",
     ...rows.map((row, index) => {
-      const price = row.price === null ? "" : \`\\n   Price: \${row.currency} \${row.price}\`;
+      const price = row.price === null ? "" : `\n   Price: ${row.currency} ${row.price}`;
       const availability = row.is_available ? "Available" : "Currently unavailable";
-      const link = row.website_url ? \`\\n   \${row.website_url}\` : "";
-      return \`\${index + 1}. \${row.name} (\${row.item_type})\\n   \${row.category_name || "General"} · \${availability}\${price}\${link}\`;
+      const link = row.website_url ? `\n   ${row.website_url}` : "";
+      return `${index + 1}. ${row.name} (${row.item_type})\n   ${row.category_name || "General"} · ${availability}${price}${link}`;
     }),
     "",
     "Reply with a service name to learn more, or send 4 to make an enquiry.",
-  ].join("\\n");
+  ].join("\n");
 }
 
 async function listPortfolio(sql) {
-  const rows = await sql\`
+  const rows = await sql`
     SELECT name, description, project_status, website_url
     FROM portfolio_projects
     ORDER BY CASE project_status WHEN 'live' THEN 0 ELSE 1 END, name
     LIMIT 20
-  \`;
+  `;
   if (!rows.length) return "Our project portfolio is being updated. Please visit http://joestechnologies.linkpc.net/.";
   return [
     "JOES TECHNOLOGIES — Selected projects",
     "",
     ...rows.map((row, index) => {
-      const link = row.website_url ? \`\\n   \${row.website_url}\` : "";
-      return \`\${index + 1}. \${row.name} — \${row.project_status}\\n   \${row.description}\${link}\`;
+      const link = row.website_url ? `\n   ${row.website_url}` : "";
+      return `${index + 1}. ${row.name} — ${row.project_status}\n   ${row.description}${link}`;
     }),
     "",
     "Send a project name if you would like more information.",
-  ].join("\\n");
+  ].join("\n");
 }
 
 async function searchCatalogue(sql, term) {
-  const pattern = \`%\${term}%\`;
-  const products = await sql\`
+  const pattern = `%${term}%`;
+  const products = await sql`
     SELECT p.name, p.description, p.item_type, p.price, p.currency,
            p.is_available, p.website_url, c.name AS category_name
     FROM products p
     LEFT JOIN categories c ON c.id = p.category_id
-    WHERE p.name ILIKE \${pattern}
-       OR p.description ILIKE \${pattern}
-       OR COALESCE(c.name, '') ILIKE \${pattern}
+    WHERE p.name ILIKE ${pattern}
+       OR p.description ILIKE ${pattern}
+       OR COALESCE(c.name, '') ILIKE ${pattern}
     ORDER BY p.is_available DESC, p.name
     LIMIT 5
-  \`;
+  `;
   if (products.length) {
     return [
-      \`Catalogue results for "\${term}":\`,
+      `Catalogue results for "${term}":`,
       "",
       ...products.map((row, index) => {
-        const price = row.price === null ? "" : \`\\nPrice: \${row.currency} \${row.price}\`;
-        const link = row.website_url ? \`\\n\${row.website_url}\` : "";
-        return \`\${index + 1}. \${row.name} (\${row.item_type})\\n\${row.description}\\nCategory: \${row.category_name || "General"}\\nStatus: \${row.is_available ? "Available" : "Currently unavailable"}\${price}\${link}\`;
+        const price = row.price === null ? "" : `\nPrice: ${row.currency} ${row.price}`;
+        const link = row.website_url ? `\n${row.website_url}` : "";
+        return `${index + 1}. ${row.name} (${row.item_type})\n${row.description}\nCategory: ${row.category_name || "General"}\nStatus: ${row.is_available ? "Available" : "Currently unavailable"}${price}${link}`;
       }),
       "",
       "Reply 4 to make an enquiry.",
-    ].join("\\n");
+    ].join("\n");
   }
 
-  const projects = await sql\`
+  const projects = await sql`
     SELECT name, description, project_status, website_url
     FROM portfolio_projects
-    WHERE name ILIKE \${pattern} OR description ILIKE \${pattern}
+    WHERE name ILIKE ${pattern} OR description ILIKE ${pattern}
     ORDER BY CASE project_status WHEN 'live' THEN 0 ELSE 1 END, name
     LIMIT 5
-  \`;
+  `;
   if (projects.length) {
     return [
-      \`Project results for "\${term}":\`,
+      `Project results for "${term}":`,
       "",
       ...projects.map((row, index) =>
-        \`\${index + 1}. \${row.name} — \${row.project_status}\\n\${row.description}\${row.website_url ? \`\\n\${row.website_url}\` : ""}\`
+        `${index + 1}. ${row.name} — ${row.project_status}\n${row.description}${row.website_url ? `\n${row.website_url}` : ""}`
       ),
       "",
       "Reply 4 to enquire about a project.",
-    ].join("\\n");
+    ].join("\n");
   }
-  return \`I could not find a catalogue item matching "\${term}". Try another keyword, reply 1 to browse, or reply 4 to send an enquiry.\`;
+  return `I could not find a catalogue item matching "${term}". Try another keyword, reply 1 to browse, or reply 4 to send an enquiry.`;
 }
 
 async function processCustomerMessage(sql, message, env, phoneNumberId) {
@@ -270,12 +270,12 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   const contact = message.contact;
   const name = typeof message.customerName === "string" ? message.customerName.slice(0, 120) : "";
   const command = normalizeCommand(incomingText);
-  const [conversation] = await sql\`
+  const [conversation] = await sql`
     SELECT state, customer_name
     FROM whatsapp_conversations
-    WHERE whatsapp_number = \${phone}
+    WHERE whatsapp_number = ${phone}
     LIMIT 1
-  \`;
+  `;
   const state = conversation?.state || "idle";
   const customerName = name || conversation?.customer_name || null;
 
@@ -296,11 +296,11 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
     await saveConversation(sql, phone, customerName, "awaiting_enquiry");
     reply = "Please describe what you need, including the service or software you are interested in. Your message will be recorded as an enquiry for JOES TECHNOLOGIES.";
   } else if (state === "awaiting_enquiry") {
-    await sql\`
+    await sql`
       INSERT INTO customer_enquiries
         (whatsapp_number, customer_name, product_id, message, status)
-      VALUES (\${phone}, \${customerName}, NULL, \${incomingText.slice(0, 4000)}, 'new')
-    \`;
+      VALUES (${phone}, ${customerName}, NULL, ${incomingText.slice(0, 4000)}, 'new')
+    `;
     await saveConversation(sql, phone, customerName, "idle");
     reply = "Thank you. Your enquiry has been recorded for the JOES TECHNOLOGIES team. We will follow up with you on WhatsApp.";
   } else {
@@ -344,12 +344,12 @@ async function handleIncomingWebhook(payload, env) {
           const suppliedName = contact?.profile?.name;
           const customerName = typeof suppliedName === "string" ? suppliedName.trim().slice(0, 120) : "";
 
-          const [claim] = await sql\`
+          const [claim] = await sql`
             INSERT INTO whatsapp_processed_messages (message_id)
-            VALUES (\${incoming.id})
+            VALUES (${incoming.id})
             ON CONFLICT (message_id) DO NOTHING
             RETURNING message_id
-          \`;
+          `;
           if (!claim) continue;
 
           await processCustomerMessage(
