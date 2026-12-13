@@ -146,7 +146,7 @@ function buildMenu(customerName) {
   const safeName = typeof customerName === "string"
     ? customerName.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120)
     : "";
-  const greeting = safeName ? \`Hello \${safeName}!\` : "Hello there!";
+  const greeting = safeName ? "Hello " + safeName + "!" : "Hello there!";
 
   return [
     greeting,
