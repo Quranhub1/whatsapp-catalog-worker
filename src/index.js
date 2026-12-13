@@ -1,10 +1,11 @@
-const jsonHeaders = { "content-type": "application/json; charset=utf-8" };
+import { neon } from "@neondatabase/serverless";
+
+const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
 function constantTimeEqual(left, right) {
   if (typeof left !== "string" || typeof right !== "string" || left.length !== right.length) {
     return false;
   }
-
   let difference = 0;
   for (let i = 0; i < left.length; i += 1) {
     difference |= left.charCodeAt(i) ^ right.charCodeAt(i);
@@ -13,10 +14,7 @@ function constantTimeEqual(left, right) {
 }
 
 async function verifyMetaSignature(rawBody, signatureHeader, appSecret) {
-  if (!signatureHeader || !signatureHeader.startsWith("sha256=") || !appSecret) {
-    return false;
-  }
-
+  if (!signatureHeader?.startsWith("sha256=") || !appSecret) return false;
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
     "raw",
@@ -25,17 +23,10 @@ async function verifyMetaSignature(rawBody, signatureHeader, appSecret) {
     false,
     ["sign"],
   );
-
-  const digest = new Uint8Array(
-    await crypto.subtle.sign("HMAC", key, rawBody),
-  );
-  const expected = Array.from(digest, (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-  const received = signatureHeader.slice("sha256=".length).toLowerCase();
-
+  const digest = new Uint8Array(await crypto.subtle.sign("HMAC", key, rawBody));
+  const expected = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const received = signatureHeader.slice(7).toLowerCase();
   if (received.length !== expected.length) return false;
-
   let difference = 0;
   for (let i = 0; i < expected.length; i += 1) {
     difference |= expected.charCodeAt(i) ^ received.charCodeAt(i);
@@ -43,114 +34,343 @@ async function verifyMetaSignature(rawBody, signatureHeader, appSecret) {
   return difference === 0;
 }
 
-async function sendWhatsAppText(request, env) {
-  if (!env.WHATSAPP_API_KEY) {
-    return Response.json(
-      { error: "Message API authentication is not configured" },
-      { status: 503, headers: jsonHeaders },
-    );
+function getMessageText(message) {
+  if (message.type === "text") return message.text?.body?.trim() || "";
+  if (message.type === "button") return message.button?.text?.trim() || "";
+  if (message.type === "interactive") {
+    return message.interactive?.button_reply?.title?.trim()
+      || message.interactive?.list_reply?.title?.trim()
+      || "";
   }
+  return "";
+}
 
-  const suppliedKey = request.headers.get("x-api-key");
-  if (!constantTimeEqual(suppliedKey, env.WHATSAPP_API_KEY)) {
-    return Response.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: jsonHeaders },
-    );
-  }
-
-  if (!env.WHATSAPP_ACCESS_TOKEN || !env.WHATSAPP_PHONE_NUMBER_ID) {
-    return Response.json(
-      { error: "WhatsApp Cloud API credentials are not configured" },
-      { status: 503, headers: jsonHeaders },
-    );
-  }
-
-  let input;
-  try {
-    input = await request.json();
-  } catch {
-    return Response.json(
-      { error: "Request body must be valid JSON" },
-      { status: 400, headers: jsonHeaders },
-    );
-  }
-
-  const recipient = typeof input.to === "string" ? input.to.replace(/[+\\s()-]/g, "") : "";
-  const message = typeof input.message === "string" ? input.message.trim() : "";
-
-  if (!/^\\d{8,15}$/.test(recipient)) {
-    return Response.json(
-      { error: "The 'to' field must be a phone number in international format, digits only (8–15 digits)." },
-      { status: 400, headers: jsonHeaders },
-    );
-  }
-
-  if (!message || message.length > 4096) {
-    return Response.json(
-      { error: "The 'message' field must contain 1–4096 characters." },
-      { status: 400, headers: jsonHeaders },
-    );
-  }
-
+async function sendWhatsAppMessage(phoneNumberId, token, to, body, env) {
   const version = env.GRAPH_API_VERSION || "v27.0";
-  const endpoint = `https://graph.facebook.com/${version}/${env.WHATSAPP_PHONE_NUMBER_ID}/messages`;
+  const endpoint = `https://graph.facebook.com/${version}/${phoneNumberId}/messages`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      messaging_product: "whatsapp",
+      recipient_type: "individual",
+      to,
+      type: "text",
+      text: { preview_url: false, body: body.slice(0, 4096) },
+    }),
+  });
 
-  let metaResponse;
-  try {
-    metaResponse = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${env.WHATSAPP_ACCESS_TOKEN}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
-        to: recipient,
-        type: "text",
-        text: { preview_url: false, body: message },
-      }),
-    });
-  } catch {
-    return Response.json(
-      { error: "Could not reach the WhatsApp Cloud API." },
-      { status: 502, headers: jsonHeaders },
-    );
-  }
-
-  const responseText = await metaResponse.text();
+  const responseText = await response.text();
   let result;
   try {
     result = JSON.parse(responseText);
   } catch {
     result = { error: { message: "Meta returned an unreadable response." } };
   }
+  if (!response.ok) {
+    console.error("WhatsApp send failed", {
+      status: response.status,
+      message: result.error?.message,
+      code: result.error?.code,
+    });
+    return { ok: false, status: response.status, error: result.error?.message };
+  }
+  return { ok: true, messageId: result.messages?.[0]?.id || null };
+}
 
-  if (!metaResponse.ok) {
-    return Response.json(
-      {
-        error: result.error?.message || "WhatsApp Cloud API request failed.",
-        code: result.error?.code,
-        details: result.error?.error_data?.details,
-        fbtrace_id: result.error?.fbtrace_id,
-      },
-      { status: metaResponse.status, headers: jsonHeaders },
-    );
+async function sendApiMessage(request, env) {
+  if (!env.WHATSAPP_API_KEY) {
+    return Response.json({ error: "Message API authentication is not configured" }, {
+      status: 503, headers: JSON_HEADERS,
+    });
+  }
+  if (!constantTimeEqual(request.headers.get("x-api-key"), env.WHATSAPP_API_KEY)) {
+    return Response.json({ error: "Unauthorized" }, { status: 401, headers: JSON_HEADERS });
+  }
+  if (!env.WHATSAPP_ACCESS_TOKEN || !env.WHATSAPP_PHONE_NUMBER_ID) {
+    return Response.json({ error: "WhatsApp Cloud API credentials are not configured" }, {
+      status: 503, headers: JSON_HEADERS,
+    });
   }
 
-  return Response.json(
-    {
-      success: true,
-      message_id: result.messages?.[0]?.id || null,
-      contacts: result.contacts || [],
-    },
-    { status: 200, headers: jsonHeaders },
+  let input;
+  try {
+    input = await request.json();
+  } catch {
+    return Response.json({ error: "Request body must be valid JSON" }, {
+      status: 400, headers: JSON_HEADERS,
+    });
+  }
+
+  const recipient = typeof input.to === "string" ? input.to.replace(/[+\s()-]/g, "") : "";
+  const message = typeof input.message === "string" ? input.message.trim() : "";
+  if (!/^\d{8,15}$/.test(recipient)) {
+    return Response.json({
+      error: "The 'to' field must be an international phone number containing 8–15 digits.",
+    }, { status: 400, headers: JSON_HEADERS });
+  }
+  if (!message || message.length > 4096) {
+    return Response.json({ error: "The 'message' field must contain 1–4096 characters." }, {
+      status: 400, headers: JSON_HEADERS,
+    });
+  }
+
+  try {
+    const result = await sendWhatsAppMessage(
+      env.WHATSAPP_PHONE_NUMBER_ID,
+      env.WHATSAPP_ACCESS_TOKEN,
+      recipient,
+      message,
+      env,
+    );
+    if (!result.ok) {
+      return Response.json({ error: result.error || "WhatsApp Cloud API request failed." }, {
+        status: 502, headers: JSON_HEADERS,
+      });
+    }
+    return Response.json({ success: true, message_id: result.messageId }, {
+      status: 200, headers: JSON_HEADERS,
+    });
+  } catch (error) {
+    console.error("WhatsApp API request failed", error);
+    return Response.json({ error: "Could not reach the WhatsApp Cloud API." }, {
+      status: 502, headers: JSON_HEADERS,
+    });
+  }
+}
+
+const MENU = [
+  "Welcome to JOES TECHNOLOGIES — Joes Catalog.",
+  "",
+  "Reply with a number:",
+  "1. Browse services and software",
+  "2. Search the catalogue",
+  "3. View our software projects",
+  "4. Send an enquiry or request a quote",
+  "",
+  "You can also type a service or project name at any time.",
+  "Website: http://joestechnologies.linkpc.net/",
+].join("\n");
+
+function normalizeCommand(value) {
+  return value.toLowerCase().trim().replace(/[.!?]+$/g, "");
+}
+
+async function saveConversation(sql, phone, name, state) {
+  await sql`
+    INSERT INTO whatsapp_conversations (whatsapp_number, customer_name, state, updated_at)
+    VALUES (${phone}, ${name || null}, ${state}, NOW())
+    ON CONFLICT (whatsapp_number) DO UPDATE SET
+      customer_name = COALESCE(EXCLUDED.customer_name, whatsapp_conversations.customer_name),
+      state = EXCLUDED.state,
+      updated_at = NOW()
+  `;
+}
+
+async function listOfferings(sql) {
+  const rows = await sql`
+    SELECT p.name, p.description, p.item_type, p.price, p.currency,
+           p.is_available, p.website_url, c.name AS category_name
+    FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id
+    ORDER BY c.name, p.name
+    LIMIT 20
+  `;
+  if (!rows.length) return "The catalogue is currently empty. Please contact JOES TECHNOLOGIES directly.";
+  return [
+    "JOES TECHNOLOGIES — Services and software",
+    "",
+    ...rows.map((row, index) => {
+      const price = row.price === null ? "" : `\n   Price: ${row.currency} ${row.price}`;
+      const availability = row.is_available ? "Available" : "Currently unavailable";
+      const link = row.website_url ? `\n   ${row.website_url}` : "";
+      return `${index + 1}. ${row.name} (${row.item_type})\n   ${row.category_name || "General"} · ${availability}${price}${link}`;
+    }),
+    "",
+    "Reply with a service name to learn more, or send 4 to make an enquiry.",
+  ].join("\n");
+}
+
+async function listPortfolio(sql) {
+  const rows = await sql`
+    SELECT name, description, project_status, website_url
+    FROM portfolio_projects
+    ORDER BY CASE project_status WHEN 'live' THEN 0 ELSE 1 END, name
+    LIMIT 20
+  `;
+  if (!rows.length) return "Our project portfolio is being updated. Please visit http://joestechnologies.linkpc.net/.";
+  return [
+    "JOES TECHNOLOGIES — Selected projects",
+    "",
+    ...rows.map((row, index) => {
+      const link = row.website_url ? `\n   ${row.website_url}` : "";
+      return `${index + 1}. ${row.name} — ${row.project_status}\n   ${row.description}${link}`;
+    }),
+    "",
+    "Send a project name if you would like more information.",
+  ].join("\n");
+}
+
+async function searchCatalogue(sql, term) {
+  const pattern = `%${term}%`;
+  const products = await sql`
+    SELECT p.name, p.description, p.item_type, p.price, p.currency,
+           p.is_available, p.website_url, c.name AS category_name
+    FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id
+    WHERE p.name ILIKE ${pattern}
+       OR p.description ILIKE ${pattern}
+       OR COALESCE(c.name, '') ILIKE ${pattern}
+    ORDER BY p.is_available DESC, p.name
+    LIMIT 5
+  `;
+  if (products.length) {
+    return [
+      `Catalogue results for "${term}":`,
+      "",
+      ...products.map((row, index) => {
+        const price = row.price === null ? "" : `\nPrice: ${row.currency} ${row.price}`;
+        const link = row.website_url ? `\n${row.website_url}` : "";
+        return `${index + 1}. ${row.name} (${row.item_type})\n${row.description}\nCategory: ${row.category_name || "General"}\nStatus: ${row.is_available ? "Available" : "Currently unavailable"}${price}${link}`;
+      }),
+      "",
+      "Reply 4 to make an enquiry.",
+    ].join("\n");
+  }
+
+  const projects = await sql`
+    SELECT name, description, project_status, website_url
+    FROM portfolio_projects
+    WHERE name ILIKE ${pattern} OR description ILIKE ${pattern}
+    ORDER BY CASE project_status WHEN 'live' THEN 0 ELSE 1 END, name
+    LIMIT 5
+  `;
+  if (projects.length) {
+    return [
+      `Project results for "${term}":`,
+      "",
+      ...projects.map((row, index) =>
+        `${index + 1}. ${row.name} — ${row.project_status}\n${row.description}${row.website_url ? `\n${row.website_url}` : ""}`
+      ),
+      "",
+      "Reply 4 to enquire about a project.",
+    ].join("\n");
+  }
+  return `I could not find a catalogue item matching "${term}". Try another keyword, reply 1 to browse, or reply 4 to send an enquiry.`;
+}
+
+async function processCustomerMessage(sql, message, env, phoneNumberId) {
+  const phone = message.from;
+  const incomingText = getMessageText(message);
+  if (!phone || !incomingText) return;
+
+  const contact = message.contact;
+  const name = typeof message.customerName === "string" ? message.customerName.slice(0, 120) : "";
+  const command = normalizeCommand(incomingText);
+  const [conversation] = await sql`
+    SELECT state, customer_name
+    FROM whatsapp_conversations
+    WHERE whatsapp_number = ${phone}
+    LIMIT 1
+  `;
+  const state = conversation?.state || "idle";
+  const customerName = name || conversation?.customer_name || null;
+
+  let reply;
+  if (["hi", "hello", "hey", "start", "menu", "help"].includes(command)) {
+    await saveConversation(sql, phone, customerName, "idle");
+    reply = MENU;
+  } else if (["1", "browse", "categories", "services", "software", "browse services"].includes(command)) {
+    await saveConversation(sql, phone, customerName, "idle");
+    reply = await listOfferings(sql);
+  } else if (["2", "search", "find"].includes(command)) {
+    await saveConversation(sql, phone, customerName, "awaiting_search");
+    reply = "What service, software, or topic would you like to search for? Send a keyword or name.";
+  } else if (["3", "portfolio", "projects", "our projects"].includes(command)) {
+    await saveConversation(sql, phone, customerName, "idle");
+    reply = await listPortfolio(sql);
+  } else if (["4", "contact", "enquiry", "inquiry", "quote", "request a quote"].includes(command)) {
+    await saveConversation(sql, phone, customerName, "awaiting_enquiry");
+    reply = "Please describe what you need, including the service or software you are interested in. Your message will be recorded as an enquiry for JOES TECHNOLOGIES.";
+  } else if (state === "awaiting_enquiry") {
+    await sql`
+      INSERT INTO customer_enquiries
+        (whatsapp_number, customer_name, product_id, message, status)
+      VALUES (${phone}, ${customerName}, NULL, ${incomingText.slice(0, 4000)}, 'new')
+    `;
+    await saveConversation(sql, phone, customerName, "idle");
+    reply = "Thank you. Your enquiry has been recorded for the JOES TECHNOLOGIES team. We will follow up with you on WhatsApp.";
+  } else {
+    const term = state === "awaiting_search" ? incomingText : incomingText;
+    await saveConversation(sql, phone, customerName, "idle");
+    reply = await searchCatalogue(sql, term.slice(0, 120));
+  }
+
+  const result = await sendWhatsAppMessage(
+    phoneNumberId,
+    env.WHATSAPP_ACCESS_TOKEN,
+    phone,
+    reply,
+    env,
   );
+  if (!result.ok) {
+    console.error("Catalogue reply was not delivered", { messageId: message.id, status: result.status });
+  }
+}
+
+async function handleIncomingWebhook(payload, env) {
+  if (!env.WHATSAPP_ACCESS_TOKEN || !env.DATABASE_URL) {
+    console.error("Webhook processing requires WHATSAPP_ACCESS_TOKEN and DATABASE_URL secrets.");
+    return;
+  }
+  const sql = neon(env.DATABASE_URL);
+
+  for (const entry of payload.entry || []) {
+    for (const change of entry.changes || []) {
+      const value = change.value;
+      const phoneNumberId = value?.metadata?.phone_number_id || env.WHATSAPP_PHONE_NUMBER_ID;
+      if (!phoneNumberId) continue;
+
+      for (const incoming of value?.messages || []) {
+        const from = incoming.from;
+        const incomingText = getMessageText(incoming);
+        if (!from || !incomingText) continue;
+
+        try {
+          const contact = (value.contacts || []).find((item) => item.wa_id === from);
+          const suppliedName = contact?.profile?.name;
+          const customerName = typeof suppliedName === "string" ? suppliedName.trim().slice(0, 120) : "";
+
+          const [claim] = await sql`
+            INSERT INTO whatsapp_processed_messages (message_id)
+            VALUES (${incoming.id})
+            ON CONFLICT (message_id) DO NOTHING
+            RETURNING message_id
+          `;
+          if (!claim) continue;
+
+          await processCustomerMessage(
+            sql,
+            { ...incoming, customerName },
+            env,
+            phoneNumberId,
+          );
+        } catch (error) {
+          console.error("Failed to process incoming WhatsApp message", {
+            messageId: incoming.id,
+            error: String(error),
+          });
+        }
+      }
+    }
+  }
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === "/" && request.method === "GET") {
@@ -161,81 +381,64 @@ export default {
 
     if (url.pathname === "/messages") {
       if (request.method !== "POST") {
-        return new Response("Method not allowed", {
-          status: 405,
-          headers: { allow: "POST" },
-        });
+        return new Response("Method not allowed", { status: 405, headers: { allow: "POST" } });
       }
-      return sendWhatsAppText(request, env);
+      return sendApiMessage(request, env);
     }
 
-    if (url.pathname !== "/webhook") {
-      return new Response("Not found", { status: 404 });
-    }
+    if (url.pathname !== "/webhook") return new Response("Not found", { status: 404 });
 
     if (request.method === "GET") {
       const mode = url.searchParams.get("hub.mode");
       const token = url.searchParams.get("hub.verify_token");
       const challenge = url.searchParams.get("hub.challenge");
-
-      if (
-        mode === "subscribe" &&
-        env.WHATSAPP_VERIFY_TOKEN &&
-        token === env.WHATSAPP_VERIFY_TOKEN &&
-        challenge
-      ) {
+      if (mode === "subscribe" && env.WHATSAPP_VERIFY_TOKEN
+        && token === env.WHATSAPP_VERIFY_TOKEN && challenge !== null) {
         return new Response(challenge, {
           status: 200,
           headers: { "content-type": "text/plain; charset=utf-8" },
         });
       }
-
       return new Response("Webhook verification failed", { status: 403 });
     }
 
     if (request.method === "POST") {
       if (!env.WHATSAPP_APP_SECRET) {
-        return Response.json(
-          { error: "Webhook signature validation is not configured" },
-          { status: 503, headers: jsonHeaders },
-        );
+        return Response.json({ error: "Webhook signature validation is not configured" }, {
+          status: 503, headers: JSON_HEADERS,
+        });
       }
-
       const rawBody = await request.arrayBuffer();
-      const signature = request.headers.get("x-hub-signature-256");
       const valid = await verifyMetaSignature(
         rawBody,
-        signature,
+        request.headers.get("x-hub-signature-256"),
         env.WHATSAPP_APP_SECRET,
       );
-
       if (!valid) {
-        return Response.json(
-          { error: "Invalid webhook signature" },
-          { status: 401, headers: jsonHeaders },
-        );
+        return Response.json({ error: "Invalid webhook signature" }, {
+          status: 401, headers: JSON_HEADERS,
+        });
       }
 
+      let payload;
       try {
-        const payload = JSON.parse(new TextDecoder().decode(rawBody));
-        if (payload.object !== "whatsapp_business_account") {
-          return Response.json(
-            { error: "Unsupported webhook object" },
-            { status: 400, headers: jsonHeaders },
-          );
-        }
-
-        // Inbound message and delivery-status processing is the next stage.
-        return Response.json(
-          { received: true },
-          { status: 200, headers: jsonHeaders },
-        );
+        payload = JSON.parse(new TextDecoder().decode(rawBody));
       } catch {
-        return Response.json(
-          { error: "Invalid JSON payload" },
-          { status: 400, headers: jsonHeaders },
-        );
+        return Response.json({ error: "Invalid JSON payload" }, {
+          status: 400, headers: JSON_HEADERS,
+        });
       }
+      if (payload.object !== "whatsapp_business_account") {
+        return Response.json({ error: "Unsupported webhook object" }, {
+          status: 400, headers: JSON_HEADERS,
+        });
+      }
+
+      ctx.waitUntil(handleIncomingWebhook(payload, env));
+      return new Response("EVENT_RECEIVED", {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      });
     }
 
     return new Response("Method not allowed", {

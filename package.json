@@ -5,6 +5,10 @@
   "description": "WhatsApp Business Cloud API integration for JOES Technologies",
   "scripts": {
     "dev": "npx wrangler dev",
-    "deploy": "npx wrangler deploy"
+    "deploy": "npx wrangler deploy",
+    "check": "node --check src/index.js"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2"
   }
 }
