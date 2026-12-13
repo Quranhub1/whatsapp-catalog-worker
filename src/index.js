@@ -142,27 +142,90 @@ async function sendApiMessage(request, env) {
   }
 }
 
+const SERVICE_OPTIONS = {
+  "1": { name: "Website Development", keyword: "website" },
+  "2": { name: "Custom Software Development", keyword: "custom software" },
+  "3": { name: "School Management Systems", keyword: "school management" },
+  "4": { name: "Pharmacy Management Systems", keyword: "pharmacy management" },
+  "5": { name: "Business Automation & Digital Solutions", keyword: "automation" },
+};
+
 function buildMenu(customerName) {
   const safeName = typeof customerName === "string"
-    ? customerName.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120)
+    ? customerName.replace(/[\\r\\n\\t]+/g, " ").replace(/\\s+/g, " ").trim().slice(0, 120)
     : "";
-  const greeting = safeName ? "Hello " + safeName + "!" : "Hello there!";
-
   return [
-    greeting,
+    safeName ? "👋 Hello " + safeName + "!" : "👋 Hello there!",
     "",
     "Welcome to JOES TECHNOLOGIES — Joes Catalog.",
     "",
-    "Reply with a number:",
-    "1. Browse services and software",
-    "2. Search the catalogue",
-    "3. View our software projects",
-    "4. Send an enquiry or request a quote",
+    "Thank you for reaching out to us. We're glad to have you here!",
     "",
-    "You can also type a service or project name at any time.",
-    "Website: https://joestechnologies.linkpc.net/",
-  ].join("\n");
+    "💻 Our services:",
+    "1️⃣ Website Development",
+    "2️⃣ Custom Software Development",
+    "3️⃣ School Management Systems",
+    "4️⃣ Pharmacy Management Systems",
+    "5️⃣ Business Automation & Digital Solutions",
+    "",
+    "Reply with 1–5, describe what you need, or ask about pricing.",
+    "",
+    "🌐 Website: https://joestechnologies.linkpc.net/",
+    "",
+    "JOES TECHNOLOGIES",
+    "Healthcare with precision and care.",
+  ].join("\\n");
 }
+
+function findServiceOption(text) {
+  const value = text.toLowerCase();
+  const aliases = [
+    ["Website Development", ["website", "web development", "web design"]],
+    ["Custom Software Development", ["custom software", "software development"]],
+    ["School Management Systems", ["school management", "school software"]],
+    ["Pharmacy Management Systems", ["pharmacy management", "pharmacy software"]],
+    ["Business Automation & Digital Solutions", ["business automation", "automation", "data systems", "digital solutions"]],
+  ];
+  return aliases.find(([, terms]) => terms.some((term) => value.includes(term)))?.[0] || null;
+}
+
+async function getServiceResponse(sql, serviceName) {
+  const option = Object.values(SERVICE_OPTIONS).find((item) => item.name === serviceName);
+  const keyword = option?.keyword || serviceName;
+  const pattern = "%" + keyword + "%";
+  const rows = await sql`
+    SELECT p.name, p.description, p.item_type, p.price, p.currency,
+           p.is_available, p.website_url
+    FROM products p
+    WHERE p.name ILIKE ${pattern} OR p.description ILIKE ${pattern}
+    ORDER BY p.is_available DESC, p.name
+    LIMIT 5
+  `;
+  if (rows.length) {
+    return [
+      "💻 " + serviceName,
+      "",
+      ...rows.map((row) => [
+        row.name,
+        row.description || "",
+        row.price === null ? "Pricing: Please contact us for a quotation." : "Price: " + (row.currency || "") + " " + row.price,
+        "Status: " + (row.is_available ? "Available" : "Currently unavailable"),
+        row.website_url || "",
+      ].filter(Boolean).join("\\n")),
+      "",
+      "Tell us your requirements so we can confirm the right solution and quotation.",
+    ].join("\\n\\n");
+  }
+  return [
+    "💻 " + serviceName,
+    "",
+    "Pricing depends on the features, scope, and requirements of your project. We do not have a fixed price published for this service yet.",
+    "",
+    "Please describe what you need, and the JOES TECHNOLOGIES team can prepare a quotation.",
+    "Website: https://joestechnologies.linkpc.net/",
+  ].join("\\n");
+}
+
 function normalizeCommand(value) {
   return value.toLowerCase().trim().replace(/[.!?]+$/g, "");
 }
@@ -288,19 +351,37 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   const customerName = name || conversation?.customer_name || null;
 
   let reply;
-  if (["hi", "hello", "hey", "start", "menu", "help"].includes(command)) {
+  const serviceNames = [
+    "Website Development",
+    "Custom Software Development",
+    "School Management Systems",
+    "Pharmacy Management Systems",
+    "Business Automation & Digital Solutions",
+  ];
+  const selectedService = /^[1-5]$/.test(command) ? serviceNames[Number(command) - 1] : null;
+  const mentionedService = findServiceOption(incomingText);
+  if (["hi", "hello", "hey", "start", "menu", "help", "0"].includes(command)) {
     await saveConversation(sql, phone, customerName, "idle");
     reply = buildMenu(customerName);
-  } else if (["1", "browse", "categories", "services", "software", "browse services"].includes(command)) {
+  } else if (selectedService) {
+    await saveConversation(sql, phone, customerName, "idle");
+    reply = await getServiceResponse(sql, selectedService);
+  } else if (mentionedService) {
+    await saveConversation(sql, phone, customerName, "idle");
+    reply = await getServiceResponse(sql, mentionedService);
+  } else if (/^\\d+$/.test(command)) {
+    await saveConversation(sql, phone, customerName, "idle");
+    reply = "Please choose a valid option from 1 to 5.\\n\\n" + buildMenu(customerName);
+  } else if (["browse", "categories", "services", "software", "catalogue", "catalog"].includes(command)) {
     await saveConversation(sql, phone, customerName, "idle");
     reply = await listOfferings(sql);
-  } else if (["2", "search", "find"].includes(command)) {
+  } else if (["search", "find"].includes(command)) {
     await saveConversation(sql, phone, customerName, "awaiting_search");
     reply = "What service, software, or topic would you like to search for? Send a keyword or name.";
-  } else if (["3", "portfolio", "projects", "our projects"].includes(command)) {
+  } else if (["portfolio", "projects", "our projects"].includes(command)) {
     await saveConversation(sql, phone, customerName, "idle");
     reply = await listPortfolio(sql);
-  } else if (["4", "contact", "enquiry", "inquiry", "quote", "request a quote"].includes(command)) {
+  } else if (["contact", "enquiry", "inquiry", "quote", "request a quote"].includes(command)) {
     await saveConversation(sql, phone, customerName, "awaiting_enquiry");
     reply = "Please describe what you need, including the service or software you are interested in. Your message will be recorded as an enquiry for JOES TECHNOLOGIES.";
   } else if (state === "awaiting_enquiry") {
@@ -312,9 +393,8 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
     await saveConversation(sql, phone, customerName, "idle");
     reply = "Thank you. Your enquiry has been recorded for the JOES TECHNOLOGIES team. We will follow up with you on WhatsApp.";
   } else {
-    const term = state === "awaiting_search" ? incomingText : incomingText;
     await saveConversation(sql, phone, customerName, "idle");
-    reply = await searchCatalogue(sql, term.slice(0, 120));
+    reply = await searchCatalogue(sql, incomingText.slice(0, 120));
   }
 
   const result = await sendWhatsAppMessage(
