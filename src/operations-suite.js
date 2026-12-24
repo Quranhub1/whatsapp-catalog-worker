@@ -77,7 +77,7 @@ export async function handleOperationsRequest(request, sql) {
     await audit(sql, "invoice.created", "invoice", rows[0].id, { total, currency });
     return json({ invoice: rows[0] }, 201);
   }
-  const invoicePay = path.match(/^\\/admin\\/invoices\\/(\\d+)\\/payments$/);
+  const invoicePay = path.match(/^\/admin\/invoices\/(\d+)\/payments$/);
   if (method === "POST" && invoicePay) {
     const id = positiveId(invoicePay[1]), b = await readBody(request), amount = money(b?.amount);
     if (!id || amount === null || amount <= 0) return json({ error: "A valid invoice and positive payment amount are required." }, 400);
