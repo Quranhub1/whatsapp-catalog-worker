@@ -42,6 +42,26 @@ input,select,textarea{background:#0d1726;border:1px solid var(--line);color:var(
 <section class="panel"><h2 id="chatTitle">Conversation details</h2><div id="messages" class="messages"><span class="muted">Select a conversation to view messages.</span></div><form id="replyForm" class="reply"><textarea id="replyText" maxlength="4096" placeholder="Write a WhatsApp reply…" required></textarea><button class="primary" type="submit">Send reply</button></form><p id="chatError" class="error"></p></section>
 </div>
 </div>
+
+<section class="panel"><h2>Quotation builder</h2><p class="muted">Create a draft from a saved enquiry. Enter one line per item: description | quantity | unit price (UGX). Approve a draft before sending it to the customer.</p>
+<form id="quoteForm">
+<label>Customer enquiry</label><select id="quoteEnquiry" required><option value="">Select an enquiry</option></select>
+<label>Quotation title</label><input id="quoteTitle" maxlength="180" placeholder="Website and WhatsApp automation project">
+<label>Line items</label><textarea id="quoteItems" rows="5" required placeholder="Website design and development | 1 | 1500000&#10;WhatsApp automation setup | 1 | 800000"></textarea>
+<div class="row-actions"><label>Discount (UGX) <input id="quoteDiscount" type="number" min="0" step="1" value="0"></label><label>Tax (%) <input id="quoteTax" type="number" min="0" max="30" step="0.01" value="0"></label><label>Valid until <input id="quoteValid" type="date"></label></div>
+<label>Terms and conditions</label><textarea id="quoteTerms" rows="2" maxlength="3000">Third-party fees and recurring services are excluded unless expressly listed. Work begins after written approval and agreed initial payment.</textarea>
+<button class="primary" type="submit">Create draft quotation</button></form>
+<div id="quotesList" class="muted">Loading quotations…</div></section>
+<section class="panel"><h2>Sales analytics</h2><div class="row-actions"><label>Period <select id="analyticsDays"><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option></select></label><button id="loadAnalytics">Refresh analytics</button></div><div id="analyticsSummary" class="muted">Loading analytics…</div></section>
+<section class="panel"><h2>Projects and payments</h2><p class="muted">Projects can be created from won enquiries or accepted quotations.</p>
+<form id="projectForm">
+<label>Won enquiry / accepted quotation</label><select id="projectEnquiry" required><option value="">Select an eligible enquiry</option></select>
+<label>Project name</label><input id="projectName" maxlength="180" placeholder="Website development and WhatsApp automation">
+<label>Agreed amount (UGX) <small class="muted">Used when no accepted quotation is linked.</small></label><input id="projectAmount" type="number" min="0" step="1" value="0">
+<label>Description / scope</label><textarea id="projectDescription" rows="2" maxlength="5000"></textarea>
+<div class="row-actions"><label>Start date <input id="projectStart" type="date"></label><label>Target date <input id="projectTarget" type="date"></label></div>
+<button class="primary" type="submit">Create project</button></form>
+<div id="projectsList" class="muted">Loading projects…</div></section>
 <p id="appError" class="error" role="alert"></p><p id="actionFeedback" class="muted" role="status" aria-live="polite"></p>
 </section>
 </main>
@@ -79,9 +99,62 @@ $('followUpsList').querySelectorAll('button[data-followcomplete]').forEach(funct
 $('conversationList').innerHTML=conversations.length?conversations.map(function(c){return '<button class="conversation '+(activePhone===c.whatsapp_number?'active':'')+'" data-phone="'+esc(c.whatsapp_number)+'"><strong>'+esc(c.customer_name||'Customer')+'</strong><small>'+esc(c.whatsapp_number)+' · '+esc(c.updated_at||'')+'</small><small>'+esc(c.last_message||'No messages')+'</small></button>'}).join(''):'No conversations yet.';
 $('conversationList').querySelectorAll('button[data-phone]').forEach(function(button){button.addEventListener('click',function(){loadConversation(button.dataset.phone)})});
 if(activePhone)await loadConversation(activePhone);
+await loadSalesModules(enquiries);
 }catch(err){$('appError').textContent=err.message;if(/unauthorized/i.test(err.message)){key='';showApp(false);$('loginError').textContent='The key was rejected. Enter the current admin key.'}}
 };
+
+var cachedEnquiries=[];
+var money=function(value){return 'UGX '+Number(value||0).toLocaleString('en-UG',{maximumFractionDigits:2})};
+var loadSalesModules=async function(enquiries){
+cachedEnquiries=enquiries||[];
+var options=cachedEnquiries.map(function(e){return '<option value="'+esc(e.id)+'">'+esc('#'+e.id+' · '+(e.customer_name||'Customer')+' · '+(e.service_interest||'Enquiry')+' · '+e.status)+'</option>'}).join('');
+$('quoteEnquiry').innerHTML='<option value="">Select an enquiry</option>'+options;
+var eligible=cachedEnquiries.filter(function(e){return e.status==='won'});
+$('projectEnquiry').innerHTML='<option value="">Select a won enquiry</option>'+eligible.map(function(e){return '<option value="'+esc(e.id)+'">'+esc('#'+e.id+' · '+(e.customer_name||'Customer')+' · '+(e.service_interest||'Project'))+'</option>'}).join('');
+await Promise.all([loadQuotes(),loadAnalytics(),loadProjects()]);
+};
+var loadQuotes=async function(){
+var data=await api('/admin/quotes');var quotes=data.quotes||[];
+$('quotesList').innerHTML=quotes.length?quotes.map(function(q){
+var actions='';
+if(q.status==='draft')actions='<button data-quote-approve="'+esc(q.id)+'">Approve</button>';
+if(q.status==='approved')actions='<button data-quote-send="'+esc(q.id)+'">Send on WhatsApp</button>';
+if(q.status==='sent')actions='<button data-quote-accept="'+esc(q.id)+'">Mark accepted</button><button data-quote-reject="'+esc(q.id)+'">Mark rejected</button>';
+var items=Array.isArray(q.items)?q.items:[];
+return '<div class="handoff"><strong>'+esc(q.quote_number||('Draft #'+q.id))+' · '+esc(q.title)+'</strong><small class="muted">'+esc(q.customer_name||'Customer')+' · '+esc(q.whatsapp_number)+' · '+esc(q.status)+' · '+esc(q.created_at||'')+'</small><p>'+items.map(function(it){return esc(it.description)+' ('+esc(it.quantity)+' × '+money(it.unit_price)+')'}).join('<br>')+'</p><strong>'+money(q.total_amount)+'</strong> '+(q.valid_until?'<small>Valid until '+esc(q.valid_until)+'</small>':'')+'<div class="row-actions">'+actions+'</div></div>';
+}).join(''):'<p class="muted">No quotations created yet.</p>';
+$('quotesList').querySelectorAll('[data-quote-approve]').forEach(function(b){b.addEventListener('click',async function(){await perform(b,'Approving…','Quotation approved. It is not sent yet.',async function(){await api('/admin/quotes/status',{method:'POST',body:JSON.stringify({id:Number(b.dataset.quoteApprove),status:'approved'})});await loadQuotes()})})});
+$('quotesList').querySelectorAll('[data-quote-send]').forEach(function(b){b.addEventListener('click',async function(){if(!confirm('Send this approved quotation to the customer on WhatsApp?'))return;await perform(b,'Sending…','Quotation sent on WhatsApp.',async function(){await api('/admin/quotes/send',{method:'POST',body:JSON.stringify({id:Number(b.dataset.quoteSend)})});await loadQuotes()})})});
+$('quotesList').querySelectorAll('[data-quote-accept]').forEach(function(b){b.addEventListener('click',async function(){if(!confirm('Record this quotation as accepted and mark its enquiry won?'))return;await perform(b,'Saving…','Quotation acceptance recorded.',async function(){await api('/admin/quotes/status',{method:'POST',body:JSON.stringify({id:Number(b.dataset.quoteAccept),status:'accepted'})});await refresh()})})});
+$('quotesList').querySelectorAll('[data-quote-reject]').forEach(function(b){b.addEventListener('click',async function(){if(!confirm('Record this quotation as rejected?'))return;await perform(b,'Saving…','Quotation rejection recorded.',async function(){await api('/admin/quotes/status',{method:'POST',body:JSON.stringify({id:Number(b.dataset.quoteReject),status:'rejected'})});await refresh()})})});
+};
+var loadAnalytics=async function(){
+var days=Number($('analyticsDays').value||30);var data=await api('/admin/analytics?days='+days);
+var total=(data.enquiries||[]).reduce(function(n,x){return n+Number(x.count)},0);
+var won=(data.enquiries||[]).find(function(x){return x.status==='won'});var lost=(data.enquiries||[]).find(function(x){return x.status==='lost'});
+var quoteCount=(data.quotes||[]).reduce(function(n,x){return n+Number(x.count)},0);
+var quoteValue=(data.quotes||[]).reduce(function(n,x){return n+Number(x.value||0)},0);
+var projectCount=(data.projects||[]).reduce(function(n,x){return n+Number(x.count)},0);
+$('analyticsSummary').innerHTML='<div class="stats"><div class="stat"><span>Enquiries</span><strong>'+total+'</strong></div><div class="stat"><span>Won</span><strong>'+Number(won?.count||0)+'</strong></div><div class="stat"><span>Lost</span><strong>'+Number(lost?.count||0)+'</strong></div><div class="stat"><span>Projects</span><strong>'+projectCount+'</strong></div></div><p><strong>Quote pipeline:</strong> '+quoteCount+' quotations · '+money(quoteValue)+'</p><p><strong>Confirmed payments collected:</strong> '+money(data.payments)+'</p><p><strong>Follow-ups:</strong> '+esc(data.followups?.followed_up||0)+' recorded · '+esc(data.followups?.overdue||0)+' overdue</p><h3>Enquiry status</h3><p>'+((data.enquiries||[]).map(function(x){return esc(x.status)+': '+esc(x.count)}).join(' · ')||'No enquiries in this period.')+'</p><h3>Quotation status</h3><p>'+((data.quotes||[]).map(function(x){return esc(x.status)+': '+esc(x.count)+' ('+money(x.value)+')'}).join(' · ')||'No quotations in this period.')+'</p><h3>Services requested</h3><p>'+((data.services||[]).map(function(x){return esc(x.service)+': '+esc(x.count)}).join(' · ')||'No service data.')+'</p>';
+};
+var loadProjects=async function(){
+var data=await api('/admin/projects');var projects=data.projects||[];
+$('projectsList').innerHTML=projects.length?projects.map(function(p){
+var paid=Number(p.paid_amount||0),pending=Number(p.pending_amount||0),balance=Math.max(0,Number(p.agreed_amount||0)-paid);
+var milestones=Array.isArray(p.milestones)?p.milestones:[];
+var payments=Array.isArray(p.payments)?p.payments:[];
+return '<div class="handoff"><strong>'+esc(p.project_code||('Project #'+p.id))+' · '+esc(p.name)+'</strong><small class="muted">'+esc(p.customer_name||'Customer')+' · '+esc(p.whatsapp_number)+'</small><p>'+esc(p.description||'')+'</p><p><strong>Contract:</strong> '+money(p.agreed_amount)+' · <strong>Paid:</strong> '+money(paid)+' · <strong>Pending:</strong> '+money(pending)+' · <strong>Balance:</strong> '+money(balance)+'</p><div class="row-actions"><label>Status <select data-project-status="'+esc(p.id)+'">'+['planned','active','on_hold','completed','cancelled'].map(function(st){return '<option value="'+st+'" '+(p.status===st?'selected':'')+'>'+st+'</option>'}).join('')+'</select></label><button data-project-milestone="'+esc(p.id)+'">Add milestone</button><button data-project-payment="'+esc(p.id)+'">Record payment</button></div><h4>Milestones</h4>'+ (milestones.length?milestones.map(function(m){return '<div class="row-actions"><span>'+esc(m.title)+' · '+esc(m.due_date||'No due date')+'</span><select data-milestone-status="'+esc(m.id)+'">'+['pending','in_progress','completed','blocked'].map(function(st){return '<option value="'+st+'" '+(m.status===st?'selected':'')+'>'+st+'</option>'}).join('')+'</select></div>'}).join(''):'<small class="muted">No milestones recorded.</small>')+'<h4>Payments</h4>'+ (payments.length?payments.map(function(pay){return '<small class="muted">'+esc(pay.payment_date)+' · '+money(pay.amount)+' · '+esc(pay.payment_method||'Method not specified')+' · '+esc(pay.status)+'</small>'}).join('<br>'):'<small class="muted">No payments recorded.</small>')+'</div>';
+}).join(''):'<p class="muted">No projects yet. Mark an enquiry won or accept a quotation to create one.</p>';
+$('projectsList').querySelectorAll('[data-project-status]').forEach(function(sel){sel.addEventListener('change',async function(){var status=sel.value;sel.disabled=true;try{await api('/admin/projects/update',{method:'POST',body:JSON.stringify({id:Number(sel.dataset.projectStatus),status:status})});feedback('Project status updated.');await loadProjects()}catch(err){feedback(err.message,true)}finally{sel.disabled=false}})});
+$('projectsList').querySelectorAll('[data-project-milestone]').forEach(function(b){b.addEventListener('click',async function(){var title=prompt('Milestone title:');if(!title||!title.trim())return;var due=prompt('Due date (YYYY-MM-DD), or leave blank:')||'';await perform(b,'Saving…','Milestone added.',async function(){await api('/admin/projects/milestones',{method:'POST',body:JSON.stringify({project_id:Number(b.dataset.projectMilestone),title:title.trim(),due_date:due||null})});await loadProjects()})})});
+$('projectsList').querySelectorAll('[data-project-payment]').forEach(function(b){b.addEventListener('click',async function(){var amount=Number(prompt('Payment amount in UGX:'));if(!Number.isFinite(amount)||amount<=0)return;var method=prompt('Payment method (Mobile Money, bank, cash, etc.):')||'';var reference=prompt('Payment reference (optional):')||'';await perform(b,'Saving…','Payment recorded.',async function(){await api('/admin/projects/payments',{method:'POST',body:JSON.stringify({project_id:Number(b.dataset.projectPayment),amount:amount,payment_method:method,reference:reference,status:'confirmed'})});await loadProjects();await loadAnalytics()})})});
+$('projectsList').querySelectorAll('[data-milestone-status]').forEach(function(sel){sel.addEventListener('change',async function(){sel.disabled=true;try{await api('/admin/projects/milestones/update',{method:'POST',body:JSON.stringify({id:Number(sel.dataset.milestoneStatus),status:sel.value})});feedback('Milestone updated.')}catch(err){feedback(err.message,true)}finally{sel.disabled=false}})});
+};
 var loadConversation=async function(phone){activePhone=phone;$('chatTitle').textContent='Conversation · '+phone;$('chatError').textContent='';try{var data=await api('/admin/conversations?phone='+encodeURIComponent(phone));var messages=data.conversations||[];$('messages').innerHTML=messages.length?messages.slice().reverse().map(function(m){return '<div class="bubble '+(m.direction==='outgoing'?'out':'in')+'">'+esc(m.message_text)+'<small>'+esc(m.direction)+' · '+esc(m.created_at||'')+'</small></div>'}).join(''):'<span class="muted">No messages found.</span>';$('messages').scrollTop=$('messages').scrollHeight;$('conversationList').querySelectorAll('button[data-phone]').forEach(function(b){b.classList.toggle('active',b.dataset.phone===phone)})}catch(err){$('chatError').textContent=err.message}};
+
+$('quoteForm').addEventListener('submit',async function(event){event.preventDefault();var lines=$('quoteItems').value.split(/\r?\n/).map(function(x){return x.trim()}).filter(Boolean);var items=[];for(var i=0;i<lines.length;i++){var parts=lines[i].split('|');if(parts.length!==3){feedback('Each quotation line must use: description | quantity | unit price.',true);return}items.push({description:parts[0].trim(),quantity:Number(parts[1]),unit_price:Number(parts[2])})}var body={enquiry_id:Number($('quoteEnquiry').value),title:$('quoteTitle').value,items:items,discount_amount:Number($('quoteDiscount').value||0),tax_rate:Number($('quoteTax').value||0),valid_until:$('quoteValid').value||null,terms:$('quoteTerms').value};var button=$('quoteForm').querySelector('button[type="submit"]');await perform(button,'Creating…','Draft quotation created.',async function(){await api('/admin/quotes',{method:'POST',body:JSON.stringify(body)});$('quoteForm').reset();$('quoteDiscount').value='0';$('quoteTax').value='0';$('quoteTerms').value='Third-party fees and recurring services are excluded unless expressly listed. Work begins after written approval and agreed initial payment.';await loadQuotes();await loadAnalytics()})});
+$('loadAnalytics').addEventListener('click',async function(){await perform($('loadAnalytics'),'Loading…','Analytics refreshed.',loadAnalytics)});
+$('projectForm').addEventListener('submit',async function(event){event.preventDefault();var body={enquiry_id:Number($('projectEnquiry').value),name:$('projectName').value,agreed_amount:Number($('projectAmount').value||0),description:$('projectDescription').value,start_date:$('projectStart').value||null,target_date:$('projectTarget').value||null};var button=$('projectForm').querySelector('button[type="submit"]');await perform(button,'Creating…','Project created.',async function(){await api('/admin/projects',{method:'POST',body:JSON.stringify(body)});$('projectForm').reset();$('projectAmount').value='0';await refresh()})});
 $('loginForm').addEventListener('submit',async function(event){event.preventDefault();key=$('adminKey').value.trim();$('loginError').textContent='Checking access…';try{await api('/admin/overview');$('adminKey').value='';$('loginError').textContent='';showApp(true);await refresh()}catch(err){key='';$('loginError').textContent=err.message}});
 $('refresh').addEventListener('click',async function(){await perform($('refresh'),'Refreshing…','Dashboard data refreshed.',refresh)});
 $('logout').addEventListener('click',function(){key='';activePhone='';$('messages').innerHTML='<span class="muted">Select a conversation to view messages.</span>';showApp(false)});
