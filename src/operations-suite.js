@@ -9,6 +9,11 @@ async function sha256Hex(value) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
   return bytesToHex(new Uint8Array(digest));
 }
+function secureEqual(left, right) {
+  if (typeof left !== "string" || typeof right !== "string" || left.length !== right.length) return false;
+  let diff = 0; for (let i = 0; i < left.length; i++) diff |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  return diff === 0;
+}
 async function passwordHash(password, saltHex) {
   const salt = Uint8Array.from(saltHex.match(/.{2}/g), (x) => parseInt(x, 16));
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
@@ -18,7 +23,7 @@ async function passwordHash(password, saltHex) {
 function cookieValue(request, name) {
   const cookie = request.headers.get("cookie") || "";
   const part = cookie.split(";").map((x) => x.trim()).find((x) => x.startsWith(name + "="));
-  return part ? decodeURIComponent(part.slice(name.length + 1)) : "";
+  return part ? part.slice(name.length + 1) : "";
 }
 function staffCookie(value, maxAge) {
   return "jts_admin_session=" + value + "; Path=/admin; HttpOnly; Secure; SameSite=Strict; Max-Age=" + maxAge;
@@ -36,7 +41,7 @@ export async function handleStaffAuth(request, sql) {
     if (!user || !user.is_active || (user.locked_until && new Date(user.locked_until).getTime() > Date.now()))
       return json({ error: "Invalid credentials or account temporarily locked." }, 401);
     const actual = await passwordHash(password, user.password_salt);
-    if (actual !== user.password_hash) {
+    if (!secureEqual(actual, user.password_hash)) {
       await sql`UPDATE whatsapp_admin_users SET failed_attempts=failed_attempts+1,
         locked_until=CASE WHEN failed_attempts+1 >= 5 THEN NOW()+INTERVAL '15 minutes' ELSE locked_until END
         WHERE id=${user.id}`;
