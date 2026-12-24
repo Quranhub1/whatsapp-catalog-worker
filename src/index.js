@@ -1092,6 +1092,11 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   `;
   const state = conversation?.state || "idle";
   const customerName = name || conversation?.customer_name || null;
+  await sql`INSERT INTO whatsapp_customers(whatsapp_number,customer_name)
+    VALUES(${phone},${customerName || "Customer"})
+    ON CONFLICT(whatsapp_number) DO UPDATE SET
+      customer_name=CASE WHEN EXCLUDED.customer_name <> 'Customer' THEN EXCLUDED.customer_name ELSE whatsapp_customers.customer_name END,
+      updated_at=NOW()`;
 
   let reply;
   const handoffRequested = /\b(human|agent|representative|staff member|speak to someone|talk to someone|complaint|refund)\b/i.test(incomingText);
