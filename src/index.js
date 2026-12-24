@@ -485,6 +485,61 @@ async function searchApprovedKnowledge(sql, question) {
 }
 
 
+function buildQuoteItems(rawItems) {
+  if (!Array.isArray(rawItems) || rawItems.length < 1 || rawItems.length > 30) {
+    throw new Error("A quotation must contain 1–30 line items.");
+  }
+  return rawItems.map((item) => {
+    const description = typeof item.description === "string" ? item.description.trim().slice(0, 180) : "";
+    const quantity = Number(item.quantity);
+    const unitPrice = Number(item.unit_price);
+    if (!description || !Number.isFinite(quantity) || quantity <= 0 || quantity > 10000
+      || !Number.isFinite(unitPrice) || unitPrice < 0 || unitPrice > 100000000000) {
+      throw new Error("Each line item needs a description, positive quantity and non-negative unit price.");
+    }
+    const amount = Math.round(quantity * unitPrice * 100) / 100;
+    return { description, quantity, unit_price: unitPrice, amount };
+  });
+}
+
+function quoteTotals(items, discountAmount, taxRate) {
+  const subtotal = Math.round(items.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
+  const discount = Number(discountAmount || 0);
+  const tax = Number(taxRate || 0);
+  if (!Number.isFinite(discount) || discount < 0 || discount > subtotal
+    || !Number.isFinite(tax) || tax < 0 || tax > 30) {
+    throw new Error("Discount must be between zero and subtotal; tax rate must be between 0 and 30 percent.");
+  }
+  const taxAmount = Math.round((subtotal - discount) * tax) / 100;
+  return {
+    subtotal, discount_amount: discount, tax_rate: tax,
+    tax_amount: Math.round(taxAmount * 100) / 100,
+    total_amount: Math.round((subtotal - discount + taxAmount) * 100) / 100,
+  };
+}
+
+function formatQuoteMessage(quote) {
+  const items = Array.isArray(quote.items) ? quote.items : [];
+  return [
+    "JOES TECHNOLOGIES — QUOTATION",
+    "Quote: " + quote.quote_number,
+    "Project: " + quote.title,
+    "",
+    ...items.map((item, index) => (index + 1) + ". " + item.description + " — "
+      + item.quantity + " × " + Number(item.unit_price).toLocaleString("en-UG") + " = "
+      + Number(item.amount).toLocaleString("en-UG") + " " + quote.currency),
+    "",
+    "Subtotal: " + Number(quote.subtotal).toLocaleString("en-UG") + " " + quote.currency,
+    "Discount: " + Number(quote.discount_amount).toLocaleString("en-UG") + " " + quote.currency,
+    "Tax: " + Number(quote.tax_amount).toLocaleString("en-UG") + " " + quote.currency,
+    "TOTAL: " + Number(quote.total_amount).toLocaleString("en-UG") + " " + quote.currency,
+    quote.valid_until ? "Valid until: " + quote.valid_until : "",
+    quote.terms ? "Terms: " + quote.terms : "",
+    "",
+    "Reply ACCEPT to accept this quotation or contact JOES TECHNOLOGIES to discuss it.",
+  ].filter(Boolean).join("\n").slice(0, 4096);
+}
+
 async function handleAdminRequest(request, env, sql) {
   if (!env.ADMIN_API_KEY) return Response.json({ error: "Admin API is not configured." }, { status: 503 });
   const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "")
@@ -527,6 +582,34 @@ async function handleAdminRequest(request, env, sql) {
     return Response.json({ follow_ups: rows });
   }
 
+  if (request.method === "GET" && url.pathname === "/admin/analytics") {
+    const requestedDays = Number(url.searchParams.get("days") || 30);
+    const days = Number.isSafeInteger(requestedDays) ? Math.min(365, Math.max(7, requestedDays)) : 30;
+    const [enquiries, quotes, projects, payments, services, followups] = await Promise.all([
+      sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_sales_enquiries WHERE created_at >= NOW() - (${days}::text || ' days')::interval GROUP BY status`,
+      sql`SELECT status, COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS value FROM whatsapp_quotes WHERE created_at >= NOW() - (${days}::text || ' days')::interval GROUP BY status`,
+      sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_projects WHERE created_at >= NOW() - (${days}::text || ' days')::interval GROUP BY status`,
+      sql`SELECT COALESCE(SUM(amount),0)::numeric AS collected FROM whatsapp_project_payments WHERE status='confirmed' AND payment_date >= CURRENT_DATE - ${days}`,
+      sql`SELECT COALESCE(service_interest,'Unspecified') AS service, COUNT(*)::int AS count FROM whatsapp_sales_enquiries WHERE created_at >= NOW() - (${days}::text || ' days')::interval GROUP BY service_interest ORDER BY count DESC LIMIT 10`,
+      sql`SELECT COUNT(*) FILTER (WHERE last_follow_up_at IS NOT NULL)::int AS followed_up, COUNT(*) FILTER (WHERE next_follow_up_at < NOW() AND status IN ('new','contacted','negotiating'))::int AS overdue FROM whatsapp_sales_enquiries WHERE created_at >= NOW() - (${days}::text || ' days')::interval`,
+    ]);
+    return Response.json({ days, enquiries, quotes, projects, payments: payments[0]?.collected || 0, services, followups: followups[0] || { followed_up: 0, overdue: 0 } });
+  }
+  if (request.method === "GET" && url.pathname === "/admin/quotes") {
+    const rows = await sql`SELECT * FROM whatsapp_quotes ORDER BY created_at DESC LIMIT 200`;
+    return Response.json({ quotes: rows });
+  }
+  if (request.method === "GET" && url.pathname === "/admin/projects") {
+    const rows = await sql`
+      SELECT p.*,
+        COALESCE((SELECT SUM(amount) FROM whatsapp_project_payments pay WHERE pay.project_id=p.id AND pay.status='confirmed'),0)::numeric AS paid_amount,
+        COALESCE((SELECT SUM(amount) FROM whatsapp_project_payments pay WHERE pay.project_id=p.id AND pay.status='pending'),0)::numeric AS pending_amount,
+        COALESCE((SELECT json_agg(m ORDER BY m.due_date NULLS LAST,m.id) FROM whatsapp_project_milestones m WHERE m.project_id=p.id),'[]'::json) AS milestones,
+        COALESCE((SELECT json_agg(pay ORDER BY pay.payment_date DESC,pay.id DESC) FROM whatsapp_project_payments pay WHERE pay.project_id=p.id),'[]'::json) AS payments
+      FROM whatsapp_projects p ORDER BY p.created_at DESC LIMIT 200
+    `;
+    return Response.json({ projects: rows });
+  }
   if (request.method === "GET" && url.pathname === "/admin/enquiries") {
     const rows = await sql`SELECT * FROM whatsapp_sales_enquiries ORDER BY created_at DESC LIMIT 200`;
     return Response.json({ enquiries: rows });
