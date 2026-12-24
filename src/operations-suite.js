@@ -77,21 +77,30 @@ export async function handleOperationsRequest(request, sql) {
     await audit(sql, "invoice.created", "invoice", rows[0].id, { total, currency });
     return json({ invoice: rows[0] }, 201);
   }
-  const invoicePay = path.match(/^\/admin\/invoices\/(\d+)\/payments$/);
+  const invoicePay = path.match(/^\\/admin\\/invoices\\/(\\d+)\\/payments$/);
   if (method === "POST" && invoicePay) {
     const id = positiveId(invoicePay[1]), b = await readBody(request), amount = money(b?.amount);
     if (!id || amount === null || amount <= 0) return json({ error: "A valid invoice and positive payment amount are required." }, 400);
-    const inv = await sql`SELECT * FROM whatsapp_invoices WHERE id=${id} FOR UPDATE`;
-    if (!inv.length) return json({ error: "Invoice not found." }, 404);
-    const remaining = Math.round((Number(inv[0].total_amount)-Number(inv[0].paid_amount))*100)/100;
-    if (amount > remaining) return json({ error: "Payment exceeds the outstanding invoice balance." }, 409);
-    const p = await sql`INSERT INTO whatsapp_invoice_payments(invoice_id,amount,method,reference,status)
-      VALUES(${id},${amount},${clean(b.method,40)},${clean(b.reference,120)},'confirmed') RETURNING *`;
-    const paid = Math.round((Number(inv[0].paid_amount)+amount)*100)/100;
-    const status = paid >= Number(inv[0].total_amount) ? "paid" : "part_paid";
-    await sql`UPDATE whatsapp_invoices SET paid_amount=${paid},status=${status},updated_at=NOW() WHERE id=${id}`;
-    await audit(sql, "invoice.payment_recorded", "invoice", id, { amount, payment_id:p[0].id });
-    return json({ payment:p[0], paid_amount:paid, outstanding:Math.max(0,Number(inv[0].total_amount)-paid), status });
+    const rows = await sql`
+      WITH updated AS (
+        UPDATE whatsapp_invoices
+        SET paid_amount=paid_amount+${amount},
+          status=CASE WHEN paid_amount+${amount} >= total_amount THEN 'paid' ELSE 'part_paid' END,
+          updated_at=NOW()
+        WHERE id=${id} AND status IN ('issued','part_paid') AND paid_amount+${amount} <= total_amount
+        RETURNING id,paid_amount,total_amount,status
+      ), recorded AS (
+        INSERT INTO whatsapp_invoice_payments(invoice_id,amount,method,reference,status)
+        SELECT id,${amount},${clean(b.method,40)},${clean(b.reference,120)},'confirmed' FROM updated
+        RETURNING id,invoice_id,amount,method,reference,status,created_at
+      )
+      SELECT updated.*,recorded.id AS payment_id,recorded.amount AS payment_amount
+      FROM updated JOIN recorded ON recorded.invoice_id=updated.id
+    `;
+    if (!rows.length) return json({ error: "Invoice not found, already settled, void, or payment exceeds the outstanding balance." }, 409);
+    await audit(sql, "invoice.payment_recorded", "invoice", id, { amount, payment_id:rows[0].payment_id });
+    return json({ payment_id:rows[0].payment_id, paid_amount:rows[0].paid_amount,
+      outstanding:Math.max(0,Number(rows[0].total_amount)-Number(rows[0].paid_amount)), status:rows[0].status });
   }
 
   if (method === "GET" && path === "/admin/inventory/items") {
