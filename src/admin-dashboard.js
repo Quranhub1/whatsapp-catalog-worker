@@ -112,7 +112,8 @@ $('followUpsList').querySelectorAll('button[data-followhistory]').forEach(functi
 cachedConversations=conversations;
 renderConversations();
 if(activePhone)await loadConversation(activePhone);
-await loadSalesModules(enquiries);\nawait loadOperations();
+await loadSalesModules(enquiries);
+await loadOperations();
 }catch(err){$('appError').textContent=err.message;if(/unauthorized/i.test(err.message)){key='';showApp(false);$('loginError').textContent='The key was rejected. Enter the current admin key.'}}
 };
 
