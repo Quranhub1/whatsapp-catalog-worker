@@ -1,5 +1,6 @@
 import ADMIN_DASHBOARD_HTML from "./admin-dashboard.js";
 import { neon } from "@neondatabase/serverless";
+import { handleOperationsRequest, handleStaffAuth, getStaffSession, staffCanAccess } from "./operations-suite.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -542,10 +543,18 @@ function formatQuoteMessage(quote) {
 
 async function handleAdminRequest(request, env, sql) {
   if (!env.ADMIN_API_KEY) return Response.json({ error: "Admin API is not configured." }, { status: 503 });
+  const url = new URL(request.url);
+  const staffAuthResponse = await handleStaffAuth(request, sql);
+  if (staffAuthResponse) return staffAuthResponse;
   const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "")
     || request.headers.get("x-admin-api-key") || "";
-  if (!constantTimeEqual(supplied, env.ADMIN_API_KEY)) return Response.json({ error: "Unauthorized" }, { status: 401 });
-  const url = new URL(request.url);
+  const masterAccess = constantTimeEqual(supplied, env.ADMIN_API_KEY);
+  const staffSession = masterAccess ? null : await getStaffSession(request, sql);
+  if (!masterAccess && !staffSession) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  if (staffSession && !staffCanAccess(url.pathname, request.method, staffSession.role))
+    return Response.json({ error: "Your staff role does not have permission to perform this action." }, { status: 403 });
+  const operationsResponse = await handleOperationsRequest(request, sql);
+  if (operationsResponse) return operationsResponse;
   if (request.method === "GET" && url.pathname === "/admin/overview") {
     const [enquiries, handoffs, conversations, events] = await Promise.all([
       sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_sales_enquiries GROUP BY status`,
@@ -1053,6 +1062,26 @@ async function generateAiReply(sql, question, env, phone) {
   }
 }
 
+async function getCustomerSelfServiceReply(sql, phone, command) {
+  if (/^(quote status|my quotes|quotation status|check quote)$/.test(command)) {
+    const rows = await sql`SELECT quote_number,title,status,total_amount,currency,valid_until FROM whatsapp_quotes WHERE whatsapp_number=${phone} ORDER BY created_at DESC LIMIT 5`;
+    return rows.length ? ["Your recent quotations:", ...rows.map((q) => q.quote_number + " · " + q.title + " · " + q.status + " · " + Number(q.total_amount).toLocaleString("en-UG") + " " + q.currency + (q.valid_until ? " · valid until " + q.valid_until : ""))].join("\n") : "There are no quotations linked to this WhatsApp number yet.";
+  }
+  if (/^(project status|my project|project progress|track project)$/.test(command)) {
+    const rows = await sql`SELECT project_code,name,status,target_date FROM whatsapp_projects WHERE whatsapp_number=${phone} ORDER BY created_at DESC LIMIT 5`;
+    return rows.length ? ["Your project updates:", ...rows.map((p) => (p.project_code || "Project") + " · " + p.name + " · " + p.status + (p.target_date ? " · target " + p.target_date : ""))].join("\n") : "There are no projects linked to this WhatsApp number yet.";
+  }
+  if (/^(balance|my balance|outstanding balance|invoice status|my invoices)$/.test(command)) {
+    const rows = await sql`SELECT id,title,currency,total_amount,paid_amount,status,due_date FROM whatsapp_invoices WHERE whatsapp_number=${phone} AND status <> 'void' ORDER BY created_at DESC LIMIT 8`;
+    return rows.length ? ["Your invoices and balances:", ...rows.map((i) => "Invoice #" + i.id + " · " + i.title + " · " + i.status + " · balance " + Math.max(0,Number(i.total_amount)-Number(i.paid_amount)).toLocaleString("en-UG") + " " + i.currency + (i.due_date ? " · due " + i.due_date : ""))].join("\n") : "There are no invoices linked to this WhatsApp number yet.";
+  }
+  if (/^(payment history|my payments|receipt|my receipt)$/.test(command)) {
+    const rows = await sql`SELECT p.amount,p.method,p.reference,p.created_at,i.title,i.currency FROM whatsapp_invoice_payments p JOIN whatsapp_invoices i ON i.id=p.invoice_id WHERE i.whatsapp_number=${phone} AND p.status='confirmed' ORDER BY p.created_at DESC LIMIT 8`;
+    return rows.length ? ["Your recent invoice payments:", ...rows.map((p) => Number(p.amount).toLocaleString("en-UG") + " " + p.currency + " · " + p.title + " · " + p.method + (p.reference ? " · ref " + p.reference : "") + " · " + new Date(p.created_at).toLocaleDateString("en-UG"))].join("\n") : "No confirmed invoice payments are linked to this WhatsApp number yet.";
+  }
+  return null;
+}
+
 async function processCustomerMessage(sql, message, env, phoneNumberId) {
   const phone = message.from;
   const incomingText = getMessageText(message);
@@ -1069,6 +1098,11 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   `;
   const state = conversation?.state || "idle";
   const customerName = name || conversation?.customer_name || null;
+  await sql`INSERT INTO whatsapp_customers(whatsapp_number,customer_name)
+    VALUES(${phone},${customerName || "Customer"})
+    ON CONFLICT(whatsapp_number) DO UPDATE SET
+      customer_name=CASE WHEN EXCLUDED.customer_name <> 'Customer' THEN EXCLUDED.customer_name ELSE whatsapp_customers.customer_name END,
+      updated_at=NOW()`;
 
   let reply;
   const handoffRequested = /\b(human|agent|representative|staff member|speak to someone|talk to someone|complaint|refund)\b/i.test(incomingText);
@@ -1106,6 +1140,8 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
         ? "Thank you. Your acceptance of quotation " + quotes[0].quote_number + " has been recorded. The JOES TECHNOLOGIES team will coordinate the project start and initial payment."
         : "Your response to quotation " + quotes[0].quote_number + " has been recorded. If you would like us to revise the scope, please tell us what should change.";
     }
+  } else if (/^(quote status|my quotes|quotation status|check quote|project status|my project|project progress|track project|balance|my balance|outstanding balance|invoice status|my invoices|payment history|my payments|receipt|my receipt)$/.test(command)) {
+    reply = await getCustomerSelfServiceReply(sql, phone, command);
   }
   const serviceNames = [
     "Website Development",
@@ -1278,7 +1314,49 @@ async function handleIncomingWebhook(payload, env) {
   }
 }
 
+async function runFollowUpScheduler(env) {
+  if (!env.DATABASE_URL) return;
+  const sql = neon(env.DATABASE_URL);
+  const settings = await sql`SELECT setting_value FROM whatsapp_automation_settings WHERE setting_key='schedule_enabled' LIMIT 1`;
+  if (settings[0]?.setting_value === "false") return 0;
+  const rows = await sql`
+    WITH due AS (
+      SELECT e.id,e.customer_name,e.whatsapp_number,e.service_interest,e.next_follow_up_at,e.follow_up_count,
+        CASE WHEN e.follow_up_count=0 THEN '24-hour'
+             WHEN e.follow_up_count=1 THEN '3-day'
+             WHEN e.follow_up_count=2 THEN '7-day' ELSE 'general' END AS reminder_stage
+      FROM whatsapp_sales_enquiries e
+      WHERE e.status IN ('new','contacted','negotiating')
+        AND e.next_follow_up_at IS NOT NULL AND e.next_follow_up_at <= NOW()
+        AND e.follow_up_count < 3
+        AND NOT EXISTS (SELECT 1 FROM whatsapp_conversations c
+          WHERE c.whatsapp_number=e.whatsapp_number AND c.handoff_active=TRUE)
+      ORDER BY e.next_follow_up_at ASC LIMIT 100
+    ), claimed AS (
+      INSERT INTO whatsapp_followup_alerts(enquiry_id,scheduled_for,follow_up_count,reminder_stage)
+      SELECT id,next_follow_up_at,follow_up_count,reminder_stage FROM due
+      ON CONFLICT(enquiry_id,scheduled_for,follow_up_count) DO NOTHING
+      RETURNING enquiry_id,scheduled_for,reminder_stage
+    ), notified AS (
+      INSERT INTO whatsapp_admin_notifications(notification_type,title,message,entity_type,entity_id)
+      SELECT 'follow_up_due','Customer follow-up due: ' || COALESCE(d.customer_name,d.whatsapp_number),
+        'A ' || c.reminder_stage || ' follow-up is due for ' || COALESCE(d.service_interest,'a customer enquiry') ||
+        '. Open the enquiry in the dashboard and contact the customer manually.',
+        'sales_enquiry',c.enquiry_id::text
+      FROM claimed c JOIN due d ON d.id=c.enquiry_id
+      RETURNING id
+    )
+    SELECT COUNT(*)::int AS created FROM notified
+  `
+  return Number(rows[0]?.created || 0);
+}
+
 export default {
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(runFollowUpScheduler(env).catch((error) => {
+      console.error("Follow-up reminder scheduler failed", { error: String(error) });
+    }));
+  },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
