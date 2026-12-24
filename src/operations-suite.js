@@ -116,6 +116,10 @@ export async function handleOperationsRequest(request, sql) {
     const rows = await sql`INSERT INTO whatsapp_inventory_items(item_name,sku,unit,quantity,reorder_level,unit_cost,unit_price)
       VALUES(${name},${sku || null},${unit},${qty},${reorder},${cost},${price}) RETURNING *`;
     await sql`INSERT INTO whatsapp_inventory_movements(item_id,movement_type,quantity_delta,note) VALUES(${rows[0].id},'opening',${qty},'Opening stock')`;
+    if (Number(rows[0].quantity) <= Number(rows[0].reorder_level)) {
+      await sql`INSERT INTO whatsapp_admin_notifications(notification_type,title,message,entity_type,entity_id)
+        VALUES('low_stock','Low stock: ' || ${name},'Opening quantity is at or below the reorder level.','inventory_item',${String(rows[0].id)})`;
+    }
     await audit(sql, "inventory.item_created", "inventory_item", rows[0].id);
     return json({ item: rows[0] }, 201);
   }
@@ -128,6 +132,11 @@ export async function handleOperationsRequest(request, sql) {
     if (!rows.length) return json({ error: "Item not found or adjustment would make stock negative." }, 409);
     await sql`INSERT INTO whatsapp_inventory_movements(item_id,movement_type,quantity_delta,note)
       VALUES(${id},${delta > 0 ? "adjustment_in" : "adjustment_out"},${delta},${clean(b.note,300)})`;
+    if (Number(rows[0].quantity) <= Number(rows[0].reorder_level)) {
+      await sql`INSERT INTO whatsapp_admin_notifications(notification_type,title,message,entity_type,entity_id)
+        SELECT 'low_stock','Low stock: ' || ${rows[0].item_name},'Stock is at or below the reorder level.','inventory_item',${String(id)}
+        WHERE NOT EXISTS (SELECT 1 FROM whatsapp_admin_notifications WHERE entity_type='inventory_item' AND entity_id=${String(id)} AND is_read=FALSE)`;
+    }
     await audit(sql, "inventory.adjusted", "inventory_item", id, { delta });
     return json({ item: rows[0] });
   }
