@@ -626,6 +626,7 @@ async function handleAdminRequest(request, env, sql) {
     });
   }
   if (request.method === "GET" && url.pathname === "/admin/quotes") {
+    await sql`UPDATE whatsapp_quotes SET status='expired',updated_at=NOW() WHERE valid_until < CURRENT_DATE AND status IN ('draft','approved','sent')`;
     const rows = await sql`SELECT * FROM whatsapp_quotes ORDER BY created_at DESC LIMIT 200`;
     return Response.json({ quotes: rows });
   }
