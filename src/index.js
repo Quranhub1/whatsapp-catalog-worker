@@ -283,9 +283,9 @@ async function saveConversation(sql, phone, name, state) {
 async function saveWhatsAppMessage(sql, phone, direction, messageText, messageId = null, messageType = "text") {
   await sql`
     INSERT INTO whatsapp_messages
-      (whatsapp_number, direction, message_id, message_type, message_text)
+      (whatsapp_number, direction, message_id, message_type, message_text, message_status)
     VALUES
-      (${phone}, ${direction}, ${messageId}, ${messageType}, ${messageText.slice(0, 4096)})
+      (${phone}, ${direction}, ${messageId}, ${messageType}, ${messageText.slice(0, 4096)}, ${direction === "outgoing" ? "sent" : "received"})
   `;
 }
 
@@ -561,8 +561,8 @@ async function handleAdminRequest(request, env, sql) {
     const pattern = "%" + search + "%";
     const rows = phone
       ? (search
-        ? await sql`SELECT direction,message_text,message_type,created_at FROM whatsapp_messages WHERE whatsapp_number=${phone} AND message_text ILIKE ${pattern} ORDER BY created_at DESC,id DESC LIMIT 100`
-        : await sql`SELECT direction,message_text,message_type,created_at FROM whatsapp_messages WHERE whatsapp_number=${phone} ORDER BY created_at DESC,id DESC LIMIT 100`)
+        ? await sql`SELECT direction,message_text,message_type,message_status,created_at FROM whatsapp_messages WHERE whatsapp_number=${phone} AND message_text ILIKE ${pattern} ORDER BY created_at DESC,id DESC LIMIT 100`
+        : await sql`SELECT direction,message_text,message_type,message_status,created_at FROM whatsapp_messages WHERE whatsapp_number=${phone} ORDER BY created_at DESC,id DESC LIMIT 100`)
       : (search
         ? await sql`SELECT c.whatsapp_number,c.customer_name,c.state,c.handoff_active,c.assigned_to,c.updated_at,(SELECT message_text FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number ORDER BY created_at DESC,id DESC LIMIT 1) AS last_message FROM whatsapp_conversations c WHERE c.whatsapp_number ILIKE ${pattern} OR COALESCE(c.customer_name,'') ILIKE ${pattern} OR EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number AND m.message_text ILIKE ${pattern}) ORDER BY c.updated_at DESC LIMIT 100`
         : await sql`SELECT c.whatsapp_number,c.customer_name,c.state,c.handoff_active,c.assigned_to,c.updated_at,(SELECT message_text FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number ORDER BY created_at DESC,id DESC LIMIT 1) AS last_message FROM whatsapp_conversations c ORDER BY c.updated_at DESC LIMIT 100`);
@@ -626,9 +626,19 @@ async function handleAdminRequest(request, env, sql) {
     });
   }
   if (request.method === "GET" && url.pathname === "/admin/quotes") {
-    await sql`UPDATE whatsapp_quotes SET status='expired',updated_at=NOW() WHERE valid_until < CURRENT_DATE AND status IN ('draft','approved','sent')`;
+    const candidates = await sql`SELECT id,status FROM whatsapp_quotes WHERE valid_until < CURRENT_DATE AND status IN ('draft','approved','sent')`;
+    for (const quote of candidates) {
+      await sql`UPDATE whatsapp_quotes SET status='expired',updated_at=NOW() WHERE id=${quote.id}`;
+      await sql`INSERT INTO whatsapp_quote_status_history(quote_id,from_status,to_status,changed_by,note) VALUES(${quote.id},${quote.status},'expired','system','Quotation validity date passed')`;
+    }
     const rows = await sql`SELECT * FROM whatsapp_quotes ORDER BY created_at DESC LIMIT 200`;
     return Response.json({ quotes: rows });
+  }
+  if (request.method === "GET" && url.pathname === "/admin/quotes/history") {
+    const quoteId = Number(url.searchParams.get("quote_id"));
+    if (!Number.isSafeInteger(quoteId) || quoteId <= 0) return Response.json({ error: "A valid quotation ID is required." }, { status: 400 });
+    const rows = await sql`SELECT from_status,to_status,changed_by,note,created_at FROM whatsapp_quote_status_history WHERE quote_id=${quoteId} ORDER BY created_at DESC LIMIT 50`;
+    return Response.json({ history: rows });
   }
   if (request.method === "GET" && url.pathname === "/admin/projects") {
     const rows = await sql`
@@ -674,6 +684,7 @@ async function handleAdminRequest(request, env, sql) {
       const quote = rows[0];
       const quoteNumber = "JTS-Q-" + new Date().getUTCFullYear() + "-" + String(quote.id).padStart(5,"0");
       await sql`UPDATE whatsapp_quotes SET quote_number=${quoteNumber},updated_at=NOW() WHERE id=${quote.id}`;
+      await sql`INSERT INTO whatsapp_quote_status_history(quote_id,from_status,to_status,changed_by,note) VALUES(${quote.id},NULL,'draft','admin','Quotation created')`;
       return Response.json({ success: true, quote: { ...quote, quote_number: quoteNumber } }, { status: 201 });
     }
     if (url.pathname === "/admin/quotes/update") {
@@ -699,6 +710,7 @@ async function handleAdminRequest(request, env, sql) {
       const id = Number(input.id);
       const status = input.status;
       if (!Number.isSafeInteger(id) || id <= 0 || !["approved","accepted","rejected","expired"].includes(status)) return Response.json({ error: "Invalid quote ID or status." }, { status: 400 });
+      const previous = await sql`SELECT status FROM whatsapp_quotes WHERE id=${id} LIMIT 1`;
       const rows = await sql`
         UPDATE whatsapp_quotes SET status=${status},
           approved_at=CASE WHEN ${status}='approved' THEN NOW() ELSE approved_at END,
@@ -708,8 +720,9 @@ async function handleAdminRequest(request, env, sql) {
         RETURNING id,status
       `;
       if (!rows.length) return Response.json({ error: "Invalid quotation state transition. Drafts must be approved before sending; customer responses require a sent quote." }, { status: 409 });
-      if (status === "accepted") await sql`UPDATE whatsapp_sales_enquiries SET status='won',updated_at=NOW() WHERE id=(SELECT enquiry_id FROM whatsapp_quotes WHERE id=${id})`;
-      if (status === "rejected") await sql`UPDATE whatsapp_sales_enquiries SET status='lost',updated_at=NOW() WHERE id=(SELECT enquiry_id FROM whatsapp_quotes WHERE id=${id}) AND status <> 'won'`;
+      await sql`INSERT INTO whatsapp_quote_status_history(quote_id,from_status,to_status,changed_by,note) VALUES(${id},${previous[0]?.status || null},${status},'admin','Quotation status updated')`;
+      if (status === "accepted") await sql`UPDATE whatsapp_sales_enquiries SET status='won',status_changed_at=CASE WHEN status <> 'won' THEN NOW() ELSE status_changed_at END,updated_at=NOW() WHERE id=(SELECT enquiry_id FROM whatsapp_quotes WHERE id=${id})`;
+      if (status === "rejected") await sql`UPDATE whatsapp_sales_enquiries SET status='lost',status_changed_at=CASE WHEN status <> 'lost' THEN NOW() ELSE status_changed_at END,updated_at=NOW() WHERE id=(SELECT enquiry_id FROM whatsapp_quotes WHERE id=${id}) AND status <> 'won'`;
       return Response.json({ success: true, quote: rows[0] });
     }
     if (url.pathname === "/admin/quotes/send") {
@@ -723,6 +736,7 @@ async function handleAdminRequest(request, env, sql) {
       if (!sent.ok) return Response.json({ error: sent.error || "WhatsApp send failed." }, { status: 502 });
       await saveWhatsAppMessage(sql,quote.whatsapp_number,"outgoing",message,sent.messageId,"text");
       await sql`UPDATE whatsapp_quotes SET status='sent',sent_at=NOW(),updated_at=NOW() WHERE id=${id} AND status='approved'`;
+      await sql`INSERT INTO whatsapp_quote_status_history(quote_id,from_status,to_status,changed_by,note) VALUES(${id},'approved','sent','admin','Quotation sent via WhatsApp')`;
       return Response.json({ success: true, message_id: sent.messageId });
     }
     if (url.pathname === "/admin/projects") {
@@ -862,7 +876,7 @@ async function handleAdminRequest(request, env, sql) {
       const id = Number(input.id);
       const status = input.status;
       if (!Number.isSafeInteger(id) || !["new","contacted","negotiating","won","lost"].includes(status)) return Response.json({ error: "Invalid enquiry ID or status." }, { status: 400 });
-      const rows = await sql`UPDATE whatsapp_sales_enquiries SET status=${status},next_follow_up_at=CASE WHEN ${status} IN ('won','lost') THEN NULL ELSE next_follow_up_at END,updated_at=NOW() WHERE id=${id} RETURNING id`;
+      const rows = await sql`UPDATE whatsapp_sales_enquiries SET status_changed_at=CASE WHEN status <> ${status} THEN NOW() ELSE status_changed_at END,status=${status},next_follow_up_at=CASE WHEN ${status} IN ('won','lost') THEN NULL ELSE next_follow_up_at END,updated_at=NOW() WHERE id=${id} RETURNING id`;
       if (!rows.length) return Response.json({ error: "Enquiry not found." }, { status: 404 });
       return Response.json({ success: true });
     }
@@ -1085,7 +1099,8 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
       RETURNING id,quote_number,enquiry_id
     `;
     if (quotes.length) {
-      await sql`UPDATE whatsapp_sales_enquiries SET status=${accepted ? "won" : "lost"},updated_at=NOW() WHERE id=${quotes[0].enquiry_id}`;
+      await sql`INSERT INTO whatsapp_quote_status_history(quote_id,from_status,to_status,changed_by,note) VALUES(${quotes[0].id},'sent',${accepted ? "accepted" : "rejected"},'customer','Customer replied via WhatsApp')`;
+      await sql`UPDATE whatsapp_sales_enquiries SET status_changed_at=CASE WHEN status <> ${accepted ? "won" : "lost"} THEN NOW() ELSE status_changed_at END,status=${accepted ? "won" : "lost"},updated_at=NOW() WHERE id=${quotes[0].enquiry_id}`;
       await sql`INSERT INTO whatsapp_bot_events(whatsapp_number,event_type,event_data) VALUES(${phone},${accepted ? "quotation_accepted" : "quotation_rejected"},${JSON.stringify({ quote_id: quotes[0].id, quote_number: quotes[0].quote_number })}::jsonb)`;
       reply = accepted
         ? "Thank you. Your acceptance of quotation " + quotes[0].quote_number + " has been recorded. The JOES TECHNOLOGIES team will coordinate the project start and initial payment."
@@ -1205,6 +1220,12 @@ async function handleIncomingWebhook(payload, env) {
       const value = change.value;
       const phoneNumberId = value?.metadata?.phone_number_id || env.WHATSAPP_PHONE_NUMBER_ID;
       if (!phoneNumberId) continue;
+
+      for (const statusUpdate of value?.statuses || []) {
+        if (!statusUpdate.id || !["sent","delivered","read","failed"].includes(statusUpdate.status)) continue;
+        await sql`UPDATE whatsapp_messages SET message_status=${statusUpdate.status} WHERE message_id=${statusUpdate.id}`;
+        await sql`INSERT INTO whatsapp_bot_events(whatsapp_number,event_type,event_data) VALUES(${statusUpdate.recipient_id || null},'message_status_updated',${JSON.stringify({ message_id: statusUpdate.id, status: statusUpdate.status })}::jsonb)`;
+      }
 
       for (const incoming of value?.messages || []) {
         const from = incoming.from;
