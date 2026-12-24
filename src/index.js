@@ -659,7 +659,8 @@ async function generateAiReply(sql, question, env, phone) {
     ].join("\n");
     const contextMessage = [
       "Verified catalogue data (JSON): " + JSON.stringify(catalogueContext),
-      "Portfolio data (JSON): " + JSON.stringify(portfolioContext),\n      "Approved knowledge-base passages (JSON): " + JSON.stringify(knowledge),
+      "Portfolio data (JSON): " + JSON.stringify(portfolioContext),
+      "Approved knowledge-base passages (JSON): " + JSON.stringify(knowledge),
       "Saved customer memory for this WhatsApp number (JSON): " + JSON.stringify(customerMemoryContext),
       "Use saved memory and the preceding WhatsApp conversation as context. Respond to the latest customer message.",
     ].join("\n\n");
