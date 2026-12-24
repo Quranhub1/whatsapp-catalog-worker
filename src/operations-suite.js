@@ -43,8 +43,8 @@ export async function handleOperationsRequest(request, sql) {
   }
   if (method === "POST" && path === "/admin/customers") {
     const b = await readBody(request); if (!b) return json({ error: "Invalid JSON." }, 400);
-    const phone = clean(b.whatsapp_number, 25).replace(/\\D/g, ""), name = clean(b.customer_name, 120), email = clean(b.email, 180), notes = clean(b.notes, 3000);
-    if (!/^\+?[0-9]{8,20}$/.test(phone) || !name) return json({ error: "A valid WhatsApp number and customer name are required." }, 400);
+    const phone = clean(b.whatsapp_number, 25).replace(/\D/g, ""), name = clean(b.customer_name, 120), email = clean(b.email, 180), notes = clean(b.notes, 3000);
+    if (!/^[0-9]{8,20}$/.test(phone) || !name) return json({ error: "A valid WhatsApp number and customer name are required." }, 400);
     const rows = await sql`INSERT INTO whatsapp_customers(whatsapp_number,customer_name,email,organisation,notes)
       VALUES(${phone},${name},${email || null},${clean(b.organisation,160)},${notes})
       ON CONFLICT(whatsapp_number) DO UPDATE SET customer_name=EXCLUDED.customer_name,email=EXCLUDED.email,
@@ -59,8 +59,8 @@ export async function handleOperationsRequest(request, sql) {
   }
   if (method === "POST" && path === "/admin/invoices") {
     const b = await readBody(request); if (!b) return json({ error: "Invalid JSON." }, 400);
-    const phone = clean(b.whatsapp_number,25).replace(/\\D/g, ""), title = clean(b.title,180), currency = clean(b.currency,5) || "UGX";
-    if (!/^\+?[0-9]{8,20}$/.test(phone) || !title || !Array.isArray(b.items) || !b.items.length || b.items.length > 40)
+    const phone = clean(b.whatsapp_number,25).replace(/\D/g, ""), title = clean(b.title,180), currency = clean(b.currency,5) || "UGX";
+    if (!/^[0-9]{8,20}$/.test(phone) || !title || !Array.isArray(b.items) || !b.items.length || b.items.length > 40)
       return json({ error: "Provide a customer number, invoice title and 1–40 line items." }, 400);
     const items = []; let total = 0;
     for (const item of b.items) {
