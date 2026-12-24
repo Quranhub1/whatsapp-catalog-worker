@@ -483,6 +483,62 @@ async function searchApprovedKnowledge(sql, question) {
   }).filter((row) => row.score > 0).sort((a, b) => b.score - a.score).slice(0, 6);
 }
 
+
+async function handleAdminRequest(request, env, sql) {
+  if (!env.ADMIN_API_KEY) return Response.json({ error: "Admin API is not configured." }, { status: 503 });
+  const supplied = request.headers.get("authorization")?.replace(/^Bearer\\s+/i, "")
+    || request.headers.get("x-admin-api-key") || "";
+  if (!constantTimeEqual(supplied, env.ADMIN_API_KEY)) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  const url = new URL(request.url);
+  if (request.method === "GET" && url.pathname === "/admin/overview") {
+    const [enquiries, handoffs, conversations] = await Promise.all([
+      sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_sales_enquiries GROUP BY status`,
+      sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_handoffs GROUP BY status`,
+      sql`SELECT COUNT(*)::int AS count FROM whatsapp_conversations`,
+    ]);
+    return Response.json({ enquiries, handoffs, conversations: conversations[0]?.count || 0 });
+  }
+  if (request.method === "GET" && url.pathname === "/admin/conversations") {
+    const phone = url.searchParams.get("phone");
+    const rows = phone
+      ? await sql`SELECT direction, message_text, message_type, created_at FROM whatsapp_messages WHERE whatsapp_number=${phone} ORDER BY created_at DESC,id DESC LIMIT 50`
+      : await sql`SELECT c.whatsapp_number,c.customer_name,c.state,c.handoff_active,c.updated_at,(SELECT message_text FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number ORDER BY created_at DESC,id DESC LIMIT 1) AS last_message FROM whatsapp_conversations c ORDER BY c.updated_at DESC LIMIT 100`;
+    return Response.json({ conversations: rows });
+  }
+  if (request.method === "GET" && url.pathname === "/admin/handoffs") {
+    const rows = await sql`SELECT * FROM whatsapp_handoffs WHERE status <> 'resolved' ORDER BY created_at ASC LIMIT 100`;
+    return Response.json({ handoffs: rows });
+  }
+  if (request.method === "POST") {
+    let input;
+    try { input = await request.json(); } catch { return Response.json({ error: "Invalid JSON" }, { status: 400 }); }
+    if (url.pathname === "/admin/reply") {
+      const phone = typeof input.phone === "string" ? input.phone.replace(/\\D/g, "") : "";
+      const message = typeof input.message === "string" ? input.message.trim() : "";
+      if (!/^\\d{8,15}$/.test(phone) || !message || message.length > 4096) return Response.json({ error: "Provide a valid phone and message." }, { status: 400 });
+      const sent = await sendWhatsAppMessage(env.WHATSAPP_PHONE_NUMBER_ID, env.WHATSAPP_ACCESS_TOKEN, phone, message, env);
+      if (!sent.ok) return Response.json({ error: sent.error || "WhatsApp send failed." }, { status: 502 });
+      await saveWhatsAppMessage(sql, phone, "outgoing", message, sent.messageId, "text");
+      return Response.json({ success: true, message_id: sent.messageId });
+    }
+    if (url.pathname === "/admin/handoff/resolve") {
+      const phone = typeof input.phone === "string" ? input.phone.replace(/\\D/g, "") : "";
+      if (!phone) return Response.json({ error: "Phone is required." }, { status: 400 });
+      await sql`UPDATE whatsapp_conversations SET handoff_active=FALSE,handoff_reason=NULL,updated_at=NOW() WHERE whatsapp_number=${phone}`;
+      await sql`UPDATE whatsapp_handoffs SET status='resolved',resolved_at=NOW(),updated_at=NOW() WHERE whatsapp_number=${phone} AND status <> 'resolved'`;
+      return Response.json({ success: true });
+    }
+    if (url.pathname === "/admin/enquiries/status") {
+      const id = Number(input.id);
+      const status = input.status;
+      if (!Number.isSafeInteger(id) || !["new","contacted","negotiating","won","lost"].includes(status)) return Response.json({ error: "Invalid enquiry ID or status." }, { status: 400 });
+      await sql`UPDATE whatsapp_sales_enquiries SET status=${status},updated_at=NOW() WHERE id=${id}`;
+      return Response.json({ success: true });
+    }
+  }
+  return Response.json({ error: "Admin endpoint not found." }, { status: 404 });
+}
+
 async function generateAiReply(sql, question, env, phone) {
   if (!env.GEMINI_API_KEY) return null;
 
@@ -771,6 +827,12 @@ export default {
       return new Response("WhatsApp Catalog Worker is live", {
         headers: { "content-type": "text/plain; charset=utf-8" },
       });
+    }
+
+    if (url.pathname.startsWith("/admin/")) {
+      if (request.method !== "GET" && request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+      if (!env.DATABASE_URL) return Response.json({ error: "Database is not configured." }, { status: 503 });
+      return handleAdminRequest(request, env, neon(env.DATABASE_URL));
     }
 
     if (url.pathname === "/messages") {
