@@ -394,18 +394,18 @@ async function extractCustomerMemories(sql, phone, env) {
     `;
     if (!messages.length) return;
 
-    const transcript = messages.reverse().map((row) => row.message_text.slice(0, 1200)).join("\\n");
+    const transcript = messages.reverse().map((row) => row.message_text.slice(0, 1200)).join("\n");
     const prompt = [
       "Extract durable, useful customer and project facts from this WhatsApp conversation.",
-      "Return only JSON with this shape: {\\"memories\\":[{\\"key\\":\\"snake_case_key\\",\\"category\\":\\"identity|business|project|preference|budget|decision|follow_up\\",\\"value\\":\\"short factual statement\\",\\"action\\":\\"set|delete\\"}]}",
+      "Return only JSON with this shape: {\"memories\":[{\"key\":\"snake_case_key\",\"category\":\"identity|business|project|preference|budget|decision|follow_up\",\"value\":\"short factual statement\",\"action\":\"set|delete\"}]}",
       "Save only facts the customer explicitly stated or clearly confirmed. Prefer stable facts and active project requirements.",
       "Update an existing fact when corrected. Use delete only when the customer clearly asks to remove or retract a remembered fact.",
       "Do not infer missing details. Do not save passwords, tokens, financial account details, government identifiers, health details, or other sensitive personal information.",
       "Keep each value concise (maximum 500 characters). Use stable keys such as preferred_name, business_name, project_goal, requested_service, budget_range, technical_preference, delivery_preference.",
-      "If there are no durable facts, return {\\"memories\\":[]}.",
+      "If there are no durable facts, return {\"memories\":[]}.",
       "Conversation (oldest first):",
       transcript,
-    ].join("\\n\\n");
+    ].join("\n\n");
 
     const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
     const endpoint = "https://generativelanguage.googleapis.com/v1beta/models/"
