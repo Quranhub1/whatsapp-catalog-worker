@@ -851,19 +851,39 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
 
   let reply;
   const handoffRequested = /\b(human|agent|representative|staff member|speak to someone|talk to someone|complaint|refund)\b/i.test(incomingText);
+  const quoteDecision = /^(accept|accept quote|accept quotation|i accept|reject|reject quote|reject quotation|i reject)$/i.test(command);
   if (conversation?.handoff_active) {
     reply = "Your conversation is waiting for a JOES TECHNOLOGIES team member. Automated replies are paused for this chat. You can send additional details while you wait.";
   } else if (handoffRequested) {
     await saveConversation(sql, phone, customerName, "idle");
-    await sql`
+    await sql\`
       INSERT INTO whatsapp_handoffs (whatsapp_number, customer_name, reason)
-      VALUES (${phone}, ${customerName}, ${incomingText.slice(0, 500)})
-    `;
-    await sql`
-      UPDATE whatsapp_conversations SET handoff_active=TRUE, handoff_reason=${incomingText.slice(0, 500)}, updated_at=NOW()
-      WHERE whatsapp_number=${phone}
-    `;
+      VALUES (\${phone}, \${customerName}, \${incomingText.slice(0, 500)})
+    \`;
+    await sql\`
+      UPDATE whatsapp_conversations SET handoff_active=TRUE, handoff_reason=\${incomingText.slice(0, 500)}, updated_at=NOW()
+      WHERE whatsapp_number = \${phone}
+    \`;
     reply = "I have flagged your conversation for the JOES TECHNOLOGIES team. A team member will follow up here. You can continue adding details while you wait.";
+  } else if (quoteDecision) {
+    const accepted = /^(accept|accept quote|accept quotation|i accept)$/i.test(command);
+    const quotes = await sql\`
+      UPDATE whatsapp_quotes SET status=\${accepted ? "accepted" : "rejected"},
+        responded_at=NOW(),updated_at=NOW()
+      WHERE id=(
+        SELECT id FROM whatsapp_quotes
+        WHERE whatsapp_number=\${phone} AND status='sent'
+        ORDER BY sent_at DESC,id DESC LIMIT 1
+      )
+      RETURNING id,quote_number,enquiry_id
+    \`;
+    if (quotes.length) {
+      await sql\`UPDATE whatsapp_sales_enquiries SET status=\${accepted ? "won" : "lost"},updated_at=NOW() WHERE id=\${quotes[0].enquiry_id}\`;
+      await sql\`INSERT INTO whatsapp_bot_events(whatsapp_number,event_type,event_data) VALUES(\${phone},\${accepted ? "quotation_accepted" : "quotation_rejected"},\${JSON.stringify({ quote_id: quotes[0].id, quote_number: quotes[0].quote_number })}::jsonb)\`;
+      reply = accepted
+        ? "Thank you. Your acceptance of quotation " + quotes[0].quote_number + " has been recorded. The JOES TECHNOLOGIES team will coordinate the project start and initial payment."
+        : "Your response to quotation " + quotes[0].quote_number + " has been recorded. If you would like us to revise the scope, please tell us what should change.";
+    }
   }
   const serviceNames = [
     "Website Development",
