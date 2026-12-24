@@ -31,7 +31,7 @@ export async function handleStaffAuth(request, sql) {
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !password || password.length > 200)
       return json({ error: "Enter a valid email and password." }, 400);
     const users = await sql`SELECT id,email,full_name,password_hash,password_salt,role,is_active,failed_attempts,locked_until
-      FROM whatsapp_admin_users WHERE email=\${email} LIMIT 1`;
+      FROM whatsapp_admin_users WHERE email=${email} LIMIT 1`;
     const user = users[0];
     if (!user || !user.is_active || (user.locked_until && new Date(user.locked_until).getTime() > Date.now()))
       return json({ error: "Invalid credentials or account temporarily locked." }, 401);
@@ -39,22 +39,22 @@ export async function handleStaffAuth(request, sql) {
     if (actual !== user.password_hash) {
       await sql`UPDATE whatsapp_admin_users SET failed_attempts=failed_attempts+1,
         locked_until=CASE WHEN failed_attempts+1 >= 5 THEN NOW()+INTERVAL '15 minutes' ELSE locked_until END
-        WHERE id=\${user.id}`;
+        WHERE id=${user.id}`;
       return json({ error: "Invalid credentials or account temporarily locked." }, 401);
     }
     const token = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
     const tokenHash = await sha256Hex(token);
     await sql`DELETE FROM whatsapp_admin_sessions WHERE expires_at < NOW()`;
-    await sql`UPDATE whatsapp_admin_users SET failed_attempts=0,locked_until=NULL,last_login_at=NOW() WHERE id=\${user.id}`;
+    await sql`UPDATE whatsapp_admin_users SET failed_attempts=0,locked_until=NULL,last_login_at=NOW() WHERE id=${user.id}`;
     await sql`INSERT INTO whatsapp_admin_sessions(token_hash,user_id,expires_at)
-      VALUES(\${tokenHash},\${user.id},NOW()+INTERVAL '12 hours')`;
+      VALUES(${tokenHash},${user.id},NOW()+INTERVAL '12 hours')`;
     return Response.json({ success:true,user:{id:user.id,email:user.email,full_name:user.full_name,role:user.role} }, {
       headers: { "set-cookie": staffCookie(token, 43200), "cache-control":"no-store" }
     });
   }
   if (url.pathname === "/admin/staff/logout" && request.method === "POST") {
     const token = cookieValue(request, "jts_admin_session");
-    if (token) await sql`DELETE FROM whatsapp_admin_sessions WHERE token_hash=\${await sha256Hex(token)}`;
+    if (token) await sql`DELETE FROM whatsapp_admin_sessions WHERE token_hash=${await sha256Hex(token)}`;
     return Response.json({ success:true }, { headers: { "set-cookie": staffCookie("", 0), "cache-control":"no-store" } });
   }
   return null;
@@ -65,8 +65,8 @@ export async function getStaffSession(request, sql) {
   const hash = await sha256Hex(token);
   const rows = await sql`SELECT u.id,u.email,u.full_name,u.role,s.expires_at
     FROM whatsapp_admin_sessions s JOIN whatsapp_admin_users u ON u.id=s.user_id
-    WHERE s.token_hash=\${hash} AND s.expires_at>NOW() AND u.is_active=TRUE LIMIT 1`;
-  if (rows.length) await sql`UPDATE whatsapp_admin_sessions SET last_seen_at=NOW() WHERE token_hash=\${hash}`;
+    WHERE s.token_hash=${hash} AND s.expires_at>NOW() AND u.is_active=TRUE LIMIT 1`;
+  if (rows.length) await sql`UPDATE whatsapp_admin_sessions SET last_seen_at=NOW() WHERE token_hash=${hash}`;
   return rows[0] || null;
 }
 export function staffCanAccess(path, method, role) {
@@ -94,7 +94,7 @@ export async function handleOperationsRequest(request, sql) {
   if (!path.startsWith("/admin/operations") && !path.startsWith("/admin/customers")
     && !path.startsWith("/admin/invoices") && !path.startsWith("/admin/inventory")
     && !path.startsWith("/admin/notifications") && !path.startsWith("/admin/pipeline")
-    && !path.startsWith("/admin/automation") && !path.startsWith("/admin/audit")) return null;
+    && !path.startsWith("/admin/automation") && !path.startsWith("/admin/audit") && !path.startsWith("/admin/staff")) return null;
 
   if (method === "GET" && path === "/admin/staff/users") {
     const rows = await sql`SELECT id,email,full_name,role,is_active,last_login_at,created_at FROM whatsapp_admin_users ORDER BY created_at DESC`;
@@ -109,7 +109,7 @@ export async function handleOperationsRequest(request, sql) {
     const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(16))), hash = await passwordHash(password,salt);
     try {
       const rows = await sql`INSERT INTO whatsapp_admin_users(email,full_name,password_hash,password_salt,role)
-        VALUES(\${email},\${name},\${hash},\${salt},\${role}) RETURNING id,email,full_name,role,is_active,created_at`;
+        VALUES(${email},${name},${hash},${salt},${role}) RETURNING id,email,full_name,role,is_active,created_at`;
       await audit(sql,"staff.created","admin_user",rows[0].id,{email,role});
       return json({ user:rows[0] },201);
     } catch (error) { if (String(error).includes("unique")) return json({error:"That staff email already exists."},409); throw error; }
@@ -117,9 +117,9 @@ export async function handleOperationsRequest(request, sql) {
   const staffDisable = path.match(/^\/admin\/staff\/users\/(\d+)\/disable$/);
   if (method === "POST" && staffDisable) {
     const id = positiveId(staffDisable[1]);
-    const rows = await sql`UPDATE whatsapp_admin_users SET is_active=FALSE,updated_at=NOW() WHERE id=\${id} RETURNING id,email,is_active`;
+    const rows = await sql`UPDATE whatsapp_admin_users SET is_active=FALSE,updated_at=NOW() WHERE id=${id} RETURNING id,email,is_active`;
     if (!rows.length) return json({error:"Staff account not found."},404);
-    await sql`DELETE FROM whatsapp_admin_sessions WHERE user_id=\${id}`;
+    await sql`DELETE FROM whatsapp_admin_sessions WHERE user_id=${id}`;
     await audit(sql,"staff.disabled","admin_user",id);
     return json({user:rows[0]});
   }
