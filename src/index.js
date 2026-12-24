@@ -557,9 +557,15 @@ async function handleAdminRequest(request, env, sql) {
   }
   if (request.method === "GET" && url.pathname === "/admin/conversations") {
     const phone = url.searchParams.get("phone");
+    const search = (url.searchParams.get("search") || "").trim().slice(0, 120);
+    const pattern = "%" + search + "%";
     const rows = phone
-      ? await sql`SELECT direction, message_text, message_type, created_at FROM whatsapp_messages WHERE whatsapp_number=${phone} ORDER BY created_at DESC,id DESC LIMIT 50`
-      : await sql`SELECT c.whatsapp_number,c.customer_name,c.state,c.handoff_active,c.updated_at,(SELECT message_text FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number ORDER BY created_at DESC,id DESC LIMIT 1) AS last_message FROM whatsapp_conversations c ORDER BY c.updated_at DESC LIMIT 100`;
+      ? (search
+        ? await sql`SELECT direction,message_text,message_type,created_at FROM whatsapp_messages WHERE whatsapp_number=${phone} AND message_text ILIKE ${pattern} ORDER BY created_at DESC,id DESC LIMIT 100`
+        : await sql`SELECT direction,message_text,message_type,created_at FROM whatsapp_messages WHERE whatsapp_number=${phone} ORDER BY created_at DESC,id DESC LIMIT 100`)
+      : (search
+        ? await sql`SELECT c.whatsapp_number,c.customer_name,c.state,c.handoff_active,c.assigned_to,c.updated_at,(SELECT message_text FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number ORDER BY created_at DESC,id DESC LIMIT 1) AS last_message FROM whatsapp_conversations c WHERE c.whatsapp_number ILIKE ${pattern} OR COALESCE(c.customer_name,'') ILIKE ${pattern} OR EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number AND m.message_text ILIKE ${pattern}) ORDER BY c.updated_at DESC LIMIT 100`
+        : await sql`SELECT c.whatsapp_number,c.customer_name,c.state,c.handoff_active,c.assigned_to,c.updated_at,(SELECT message_text FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number ORDER BY created_at DESC,id DESC LIMIT 1) AS last_message FROM whatsapp_conversations c ORDER BY c.updated_at DESC LIMIT 100`);
     return Response.json({ conversations: rows });
   }
   if (request.method === "GET" && url.pathname === "/admin/handoffs") {
@@ -569,10 +575,11 @@ async function handleAdminRequest(request, env, sql) {
   if (request.method === "GET" && url.pathname === "/admin/follow-ups") {
     const rows = await sql`
       SELECT id, whatsapp_number, customer_name, service_interest, budget_range,
-             status, created_at, next_follow_up_at, follow_up_count,
+             status, created_at, next_follow_up_at, last_follow_up_at, follow_up_count,
              CASE WHEN follow_up_count = 0 THEN '24-hour'
                   WHEN follow_up_count = 1 THEN '3-day'
-                  WHEN follow_up_count = 2 THEN '7-day' END AS reminder_stage
+                  WHEN follow_up_count = 2 THEN '7-day'
+                  ELSE 'Complete' END AS reminder_stage
       FROM whatsapp_sales_enquiries
       WHERE status IN ('new','contacted','negotiating')
         AND next_follow_up_at IS NOT NULL
@@ -581,19 +588,42 @@ async function handleAdminRequest(request, env, sql) {
     `;
     return Response.json({ follow_ups: rows });
   }
+  if (request.method === "GET" && url.pathname === "/admin/follow-ups/history") {
+    const enquiryId = Number(url.searchParams.get("enquiry_id"));
+    if (!Number.isSafeInteger(enquiryId) || enquiryId <= 0) return Response.json({ error: "A valid enquiry ID is required." }, { status: 400 });
+    const rows = await sql`SELECT action,note,scheduled_for,created_at FROM whatsapp_follow_up_history WHERE enquiry_id=${enquiryId} ORDER BY created_at DESC LIMIT 50`;
+    return Response.json({ history: rows });
+  }
 
   if (request.method === "GET" && url.pathname === "/admin/analytics") {
     const requestedDays = Number(url.searchParams.get("days") || 30);
     const days = Number.isSafeInteger(requestedDays) ? Math.min(365, Math.max(7, requestedDays)) : 30;
-    const [enquiries, quotes, projects, payments, services, followups] = await Promise.all([
+    const [enquiries, quotes, projects, payments, services, followups, revenueTrend, conversion] = await Promise.all([
       sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_sales_enquiries WHERE created_at >= NOW() - (${days}::text || ' days')::interval GROUP BY status`,
       sql`SELECT status, COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS value FROM whatsapp_quotes WHERE created_at >= NOW() - (${days}::text || ' days')::interval GROUP BY status`,
       sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_projects WHERE created_at >= NOW() - (${days}::text || ' days')::interval GROUP BY status`,
       sql`SELECT COALESCE(SUM(amount),0)::numeric AS collected FROM whatsapp_project_payments WHERE status='confirmed' AND payment_date >= (CURRENT_DATE - (${days}::int))`,
       sql`SELECT COALESCE(service_interest,'Unspecified') AS service, COUNT(*)::int AS count FROM whatsapp_sales_enquiries WHERE created_at >= NOW() - (${days}::text || ' days')::interval GROUP BY service_interest ORDER BY count DESC LIMIT 10`,
       sql`SELECT COUNT(*) FILTER (WHERE last_follow_up_at IS NOT NULL)::int AS followed_up, COUNT(*) FILTER (WHERE next_follow_up_at < NOW() AND status IN ('new','contacted','negotiating'))::int AS overdue FROM whatsapp_sales_enquiries WHERE created_at >= NOW() - (${days}::text || ' days')::interval`,
+      sql`SELECT TO_CHAR(DATE_TRUNC('month',payment_date),'YYYY-MM') AS month, COALESCE(SUM(amount),0)::numeric AS collected FROM whatsapp_project_payments WHERE status='confirmed' AND payment_date >= (CURRENT_DATE - (${days}::int)) GROUP BY DATE_TRUNC('month',payment_date) ORDER BY DATE_TRUNC('month',payment_date)`,
+      sql`SELECT COUNT(*)::int AS total, COUNT(*) FILTER (WHERE status='won')::int AS won, COUNT(*) FILTER (WHERE status='lost')::int AS lost FROM whatsapp_sales_enquiries WHERE created_at >= NOW() - (${days}::text || ' days')::interval`,
     ]);
-    return Response.json({ days, enquiries, quotes, projects, payments: payments[0]?.collected || 0, services, followups: followups[0] || { followed_up: 0, overdue: 0 } });
+    const totalEnquiries = Number(conversion[0]?.total || 0);
+    const wonEnquiries = Number(conversion[0]?.won || 0);
+    const quoteTotal = quotes.reduce((n, row) => n + Number(row.count || 0), 0);
+    const quoteAccepted = Number(quotes.find((row) => row.status === "accepted")?.count || 0);
+    return Response.json({
+      days, enquiries, quotes, projects, payments: payments[0]?.collected || 0, services,
+      followups: followups[0] || { followed_up: 0, overdue: 0 },
+      revenue_trend: revenueTrend,
+      conversion: {
+        total_enquiries: totalEnquiries, won_enquiries: wonEnquiries,
+        lost_enquiries: Number(conversion[0]?.lost || 0),
+        enquiry_win_rate: totalEnquiries ? Number((wonEnquiries / totalEnquiries * 100).toFixed(1)) : 0,
+        quotations: quoteTotal, accepted_quotations: quoteAccepted,
+        quotation_acceptance_rate: quoteTotal ? Number((quoteAccepted / quoteTotal * 100).toFixed(1)) : 0,
+      },
+    });
   }
   if (request.method === "GET" && url.pathname === "/admin/quotes") {
     const rows = await sql`SELECT * FROM whatsapp_quotes ORDER BY created_at DESC LIMIT 200`;
@@ -814,6 +844,16 @@ async function handleAdminRequest(request, env, sql) {
         RETURNING id, follow_up_count, next_follow_up_at
       `;
       if (!rows.length) return Response.json({ error: "This enquiry has no remaining follow-up reminders." }, { status: 409 });
+      await sql`INSERT INTO whatsapp_follow_up_history(enquiry_id,whatsapp_number,action,note,scheduled_for) SELECT id,whatsapp_number,'completed','Follow-up marked complete',next_follow_up_at FROM whatsapp_sales_enquiries WHERE id=${id}`;
+      return Response.json({ success: true, follow_up: rows[0] });
+    }
+    if (url.pathname === "/admin/follow-ups/reschedule") {
+      const id = Number(input.id);
+      const scheduled = typeof input.scheduled_for === "string" ? new Date(input.scheduled_for) : null;
+      if (!Number.isSafeInteger(id) || id <= 0 || !scheduled || !Number.isFinite(scheduled.getTime()) || scheduled.getTime() <= Date.now()) return Response.json({ error: "Choose a valid future follow-up date and time." }, { status: 400 });
+      const rows = await sql`UPDATE whatsapp_sales_enquiries SET next_follow_up_at=${scheduled.toISOString()},updated_at=NOW() WHERE id=${id} AND status IN ('new','contacted','negotiating') RETURNING id,whatsapp_number,next_follow_up_at`;
+      if (!rows.length) return Response.json({ error: "This enquiry cannot be rescheduled." }, { status: 409 });
+      await sql`INSERT INTO whatsapp_follow_up_history(enquiry_id,whatsapp_number,action,note,scheduled_for) VALUES(${id},${rows[0].whatsapp_number},'rescheduled','Reminder rescheduled by admin',${scheduled.toISOString()})`;
       return Response.json({ success: true, follow_up: rows[0] });
     }
 
@@ -821,8 +861,26 @@ async function handleAdminRequest(request, env, sql) {
       const id = Number(input.id);
       const status = input.status;
       if (!Number.isSafeInteger(id) || !["new","contacted","negotiating","won","lost"].includes(status)) return Response.json({ error: "Invalid enquiry ID or status." }, { status: 400 });
-      await sql`UPDATE whatsapp_sales_enquiries SET status=${status},updated_at=NOW() WHERE id=${id}`;
+      const rows = await sql`UPDATE whatsapp_sales_enquiries SET status=${status},next_follow_up_at=CASE WHEN ${status} IN ('won','lost') THEN NULL ELSE next_follow_up_at END,updated_at=NOW() WHERE id=${id} RETURNING id`;
+      if (!rows.length) return Response.json({ error: "Enquiry not found." }, { status: 404 });
       return Response.json({ success: true });
+    }
+    if (url.pathname === "/admin/enquiries/update") {
+      const id = Number(input.id);
+      const notes = typeof input.internal_notes === "string" ? input.internal_notes.slice(0,5000) : "";
+      const assigned = typeof input.assigned_to === "string" ? input.assigned_to.trim().slice(0,100) : "Unassigned";
+      if (!Number.isSafeInteger(id) || id <= 0) return Response.json({ error: "A valid enquiry ID is required." }, { status: 400 });
+      const rows = await sql`UPDATE whatsapp_sales_enquiries SET internal_notes=${notes},assigned_to=${assigned || "Unassigned"},updated_at=NOW() WHERE id=${id} RETURNING id`;
+      if (!rows.length) return Response.json({ error: "Enquiry not found." }, { status: 404 });
+      return Response.json({ success: true });
+    }
+    if (url.pathname === "/admin/conversations/assign") {
+      const phone = typeof input.phone === "string" ? input.phone.replace(/\D/g, "") : "";
+      const assigned = typeof input.assigned_to === "string" ? input.assigned_to.trim().slice(0,100) : "Unassigned";
+      if (!/^\d{8,15}$/.test(phone)) return Response.json({ error: "A valid WhatsApp number is required." }, { status: 400 });
+      const rows = await sql`UPDATE whatsapp_conversations SET assigned_to=${assigned || "Unassigned"},updated_at=NOW() WHERE whatsapp_number=${phone} RETURNING whatsapp_number,assigned_to`;
+      if (!rows.length) return Response.json({ error: "Conversation not found." }, { status: 404 });
+      return Response.json({ success: true, conversation: rows[0] });
     }
     if (url.pathname === "/admin/knowledge") {
       const title = typeof input.title === "string" ? input.title.trim().slice(0,180) : "";
