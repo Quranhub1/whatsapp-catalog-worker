@@ -92,11 +92,10 @@ Valid enquiry statuses: `new`, `contacted`, `negotiating`, `won`, `lost`.
 
 Run `npm run check` locally before deployment; GitHub Actions runs syntax checks for both `src/index.js` and `src/admin-dashboard.js` on pushes and pull requests to `main`.
 
-After applying the database migration and setting the new `ADMIN_API_KEY` secret, deploy from the project directory:
+After applying the new database migration, deploy from the project directory. Keep the existing `ADMIN_API_KEY` secret unchanged.
 
 ```powershell
 npm run check
-npx wrangler secret put ADMIN_API_KEY
 npm run deploy
 ```
 
