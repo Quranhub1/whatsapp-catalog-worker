@@ -508,9 +508,25 @@ async function handleAdminRequest(request, env, sql) {
     return Response.json({ conversations: rows });
   }
   if (request.method === "GET" && url.pathname === "/admin/handoffs") {
-    const rows = await sql`SELECT * FROM whatsapp_handoffs WHERE status <> 'resolved' ORDER BY created_at ASC LIMIT 100`;
+    const rows = await sql\`SELECT * FROM whatsapp_handoffs WHERE status <> 'resolved' ORDER BY created_at ASC LIMIT 100\`;
     return Response.json({ handoffs: rows });
   }
+  if (request.method === "GET" && url.pathname === "/admin/follow-ups") {
+    const rows = await sql\`
+      SELECT id, whatsapp_number, customer_name, service_interest, budget_range,
+             status, created_at, next_follow_up_at, follow_up_count,
+             CASE WHEN follow_up_count = 0 THEN '24-hour'
+                  WHEN follow_up_count = 1 THEN '3-day'
+                  WHEN follow_up_count = 2 THEN '7-day' END AS reminder_stage
+      FROM whatsapp_sales_enquiries
+      WHERE status IN ('new','contacted','negotiating')
+        AND next_follow_up_at IS NOT NULL
+      ORDER BY next_follow_up_at ASC
+      LIMIT 100
+    \`;
+    return Response.json({ follow_ups: rows });
+  }
+
   if (request.method === "GET" && url.pathname === "/admin/enquiries") {
     const rows = await sql`SELECT * FROM whatsapp_sales_enquiries ORDER BY created_at DESC LIMIT 200`;
     return Response.json({ enquiries: rows });
@@ -531,13 +547,45 @@ async function handleAdminRequest(request, env, sql) {
       await saveWhatsAppMessage(sql, phone, "outgoing", message, sent.messageId, "text");
       return Response.json({ success: true, message_id: sent.messageId });
     }
+    if (url.pathname === "/admin/handoff/claim") {
+      const phone = typeof input.phone === "string" ? input.phone.replace(/\D/g, "") : "";
+      const agent = typeof input.agent === "string" && input.agent.trim() ? input.agent.trim().slice(0, 80) : "Admin";
+      if (!/^\d{8,15}$/.test(phone)) return Response.json({ error: "A valid customer phone is required." }, { status: 400 });
+      const rows = await sql\`
+        UPDATE whatsapp_handoffs SET status='claimed',claimed_by=\${agent},updated_at=NOW()
+        WHERE whatsapp_number=\${phone} AND status='open' RETURNING id
+      \`;
+      if (!rows.length) return Response.json({ error: "No open handoff was available to claim." }, { status: 409 });
+      return Response.json({ success: true, claimed_by: agent });
+    }
     if (url.pathname === "/admin/handoff/resolve") {
       const phone = typeof input.phone === "string" ? input.phone.replace(/\D/g, "") : "";
       if (!phone) return Response.json({ error: "Phone is required." }, { status: 400 });
-      await sql`UPDATE whatsapp_conversations SET handoff_active=FALSE,handoff_reason=NULL,updated_at=NOW() WHERE whatsapp_number=${phone}`;
-      await sql`UPDATE whatsapp_handoffs SET status='resolved',resolved_at=NOW(),updated_at=NOW() WHERE whatsapp_number=${phone} AND status <> 'resolved'`;
+      await sql\`UPDATE whatsapp_conversations SET handoff_active=FALSE,handoff_reason=NULL,updated_at=NOW() WHERE whatsapp_number=\${phone}\`;
+      await sql\`UPDATE whatsapp_handoffs SET status='resolved',resolved_at=NOW(),updated_at=NOW() WHERE whatsapp_number=\${phone} AND status <> 'resolved'\`;
       return Response.json({ success: true });
     }
+    if (url.pathname === "/admin/follow-ups/complete") {
+      const id = Number(input.id);
+      if (!Number.isSafeInteger(id) || id <= 0) return Response.json({ error: "A valid enquiry ID is required." }, { status: 400 });
+      const rows = await sql\`
+        UPDATE whatsapp_sales_enquiries
+        SET follow_up_count = follow_up_count + 1,
+            last_follow_up_at = NOW(),
+            next_follow_up_at = CASE
+              WHEN follow_up_count = 0 THEN NOW() + INTERVAL '3 days'
+              WHEN follow_up_count = 1 THEN NOW() + INTERVAL '7 days'
+              ELSE NULL
+            END,
+            updated_at = NOW()
+        WHERE id = \${id} AND status IN ('new','contacted','negotiating')
+          AND follow_up_count < 3
+        RETURNING id, follow_up_count, next_follow_up_at
+      \`;
+      if (!rows.length) return Response.json({ error: "This enquiry has no remaining follow-up reminders." }, { status: 409 });
+      return Response.json({ success: true, follow_up: rows[0] });
+    }
+
     if (url.pathname === "/admin/enquiries/status") {
       const id = Number(input.id);
       const status = input.status;
@@ -797,11 +845,11 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
       data.target_timeline = incomingText.slice(0, 180);
       await sql`
         INSERT INTO whatsapp_sales_enquiries
-          (whatsapp_number, customer_name, service_interest, organisation_size, required_features, budget_range, target_timeline, source_message)
+          (whatsapp_number, customer_name, service_interest, organisation_size, required_features, budget_range, target_timeline, source_message, next_follow_up_at)
         VALUES
           (${phone}, ${customerName}, ${data.service_interest || null}, ${data.organisation_size || null},
            ${data.required_features || null}, ${data.budget_range || null}, ${data.target_timeline},
-           ${JSON.stringify(data).slice(0, 4000)})
+           ${JSON.stringify(data).slice(0, 4000)}, NOW() + INTERVAL '24 hours')
       `;
       await sql`UPDATE whatsapp_conversations SET state='idle', enquiry_step=NULL, enquiry_data='{}'::jsonb, updated_at=NOW() WHERE whatsapp_number=${phone}`;
       reply = "Thank you. Your project enquiry has been recorded with the details you provided. The JOES TECHNOLOGIES team can review the scope and follow up here.";
