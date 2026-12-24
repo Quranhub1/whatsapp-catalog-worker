@@ -20,6 +20,7 @@ Configure these as encrypted Cloudflare Worker secrets:
 - `ADMIN_API_KEY`: separate private key for all `/admin/*` endpoints.
 - `DATABASE_URL`: Neon PostgreSQL connection string.
 - `GEMINI_API_KEY`: Gemini API key for AI responses and selective memory extraction.
+- SlQRR04KJA31Y5l-c5iO2YxClSbmdsjXD3t_tV7Kb9BrdC95msZp0AiQq2m3Rsb4 as the secret
 
 Never commit secrets, paste them into chat, or reuse the WhatsApp API key as the admin key. Use Cloudflare encrypted secrets in production. The token previously exposed in an earlier setup should remain revoked.
 
