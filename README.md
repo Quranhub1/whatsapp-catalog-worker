@@ -1,81 +1,85 @@
-# JOES Technologies WhatsApp Catalog Worker
+# JOES TECHNOLOGIES WhatsApp Catalog Worker
 
-Cloudflare Worker for integrating the WhatsApp Business Platform with JOES Technologies catalogue and customer messaging workflows.
+Cloudflare Worker for the JOES TECHNOLOGIES WhatsApp Business Platform, backed by Neon PostgreSQL.
 
-## Deployment
+## Production endpoints
 
-- Worker: `whatsapp-catalog-worker`
-- Base URL: https://whatsapp-catalog-worker.kaigwaakram123.workers.dev
-- Webhook: https://whatsapp-catalog-worker.kaigwaakram123.workers.dev/webhook
-- Send text: https://whatsapp-catalog-worker.kaigwaakram123.workers.dev/messages
+- Worker: https://whatsapp-catalog-worker.kaigwaakram123.workers.dev
+- WhatsApp webhook: https://whatsapp-catalog-worker.kaigwaakram123.workers.dev/webhook
+- Authenticated outbound message API: https://whatsapp-catalog-worker.kaigwaakram123.workers.dev/messages
+- Authenticated operations API: https://whatsapp-catalog-worker.kaigwaakram123.workers.dev/admin/
 
-## Meta test environment
+## Deployment secrets
 
-These non-secret identifiers were supplied during Meta test setup:
+Configure these as encrypted Cloudflare Worker secrets:
 
-| Setting | Value |
-|---|---|
-| Test phone number | +1 (555) 648-4121 |
-| Phone Number ID | 1538489926012523 |
-| WhatsApp Business Account ID | 1183405167505690 |
+- `WHATSAPP_ACCESS_TOKEN`: Meta WhatsApp Cloud API token.
+- `WHATSAPP_VERIFY_TOKEN`: webhook verification token matching Meta.
+- `WHATSAPP_APP_SECRET`: Meta App Secret for webhook signature validation.
+- `WHATSAPP_API_KEY`: private key for `POST /messages`.
+- `ADMIN_API_KEY`: separate private key for all `/admin/*` endpoints.
+- `DATABASE_URL`: Neon PostgreSQL connection string.
+- `GEMINI_API_KEY`: Gemini API key for AI responses and selective memory extraction.
 
-No access token, App Secret, or private API key is stored in this repository.
-
-## Required encrypted Worker secrets
-
-Configure these under Cloudflare Workers & Pages → whatsapp-catalog-worker → Settings → Variables and Secrets:
-
-- `WHATSAPP_ACCESS_TOKEN`: Meta access token for WhatsApp Cloud API requests.
-- `WHATSAPP_API_KEY`: a long, random private key required by the `POST /messages` endpoint.
-- `WHATSAPP_VERIFY_TOKEN`: private webhook verification string; must match the value entered in Meta webhook configuration.
-- `WHATSAPP_APP_SECRET`: Meta App Secret used to validate webhook signatures.
-
-Store all four as encrypted secrets. Never commit credentials or local `.dev.vars` files to GitHub. The access token previously pasted into chat should be revoked; use only its replacement.
+Never commit secrets, paste them into chat, or reuse the WhatsApp API key as the admin key. Use Cloudflare encrypted secrets in production. The token previously exposed in an earlier setup should remain revoked.
 
 ## Ordinary Worker variables
 
-These identifiers are not secrets:
+- `WHATSAPP_PHONE_NUMBER_ID=1500488069816736`
+- `WHATSAPP_BUSINESS_ACCOUNT_ID=1460085676258634`
+- `GRAPH_API_VERSION=v27.0`
+- `GEMINI_MODEL=gemini-3.5-flash-lite` (optional; Worker default applies when omitted)
 
-- `WHATSAPP_PHONE_NUMBER_ID=1538489926012523`
-- `WHATSAPP_BUSINESS_ACCOUNT_ID=1183405167505690`
-- `WHATSAPP_TEST_PHONE_NUMBER=+15556484121`
-- `GRAPH_API_VERSION=v27.0` (optional; defaults to `v27.0`)
+## Database setup
 
-## Send a text message
+Run the SQL files against the same Neon database referenced by `DATABASE_URL`, in this order if not already applied:
 
-Make an authenticated JSON request:
+1. `sql/whatsapp-runtime.sql`
+2. `sql/whatsapp-customer-memory.sql`
+3. `sql/whatsapp-improvements.sql`
 
-```http
-POST /messages
-Content-Type: application/json
-x-api-key: YOUR_PRIVATE_WHATSAPP_API_KEY
+The improvements migration creates the approved knowledge base, structured sales-enquiry records, handover records, analytics events and conversation workflow columns. It seeds three initial approved knowledge entries. Review and extend these through the authenticated knowledge API.
+
+## Bot capabilities
+
+- Customer-isolated WhatsApp conversation history and long-term memory.
+- Memory extraction is triggered by durable-fact language or every fifth inbound message, rather than on every message.
+- AI answers receive matching published knowledge-base passages, catalogue records, portfolio records, approved prices and that customer's own history/memories.
+- The bot must say when approved information does not establish an answer; it must not invent capabilities or quotes.
+- Guided project enquiry captures service, organisation/project size, required features, budget and timeline.
+- Customers can request a human; automation pauses for that number until an administrator resolves the handover.
+- Admin endpoints provide conversation lists/history, handovers, enquiry status updates, manual replies, knowledge-base editing and memory deletion.
+
+## Admin API
+
+Send the separate admin key in the `Authorization: Bearer` header or `x-admin-api-key` header.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/admin/overview` | Enquiry, handover and conversation counts |
+| GET | `/admin/conversations` | Recent conversations |
+| GET | `/admin/conversations?phone=256...` | Message history for one customer |
+| GET | `/admin/handoffs` | Open/claimed handovers |
+| GET | `/admin/enquiries` | Sales enquiries |
+| GET | `/admin/knowledge` | Approved knowledge entries |
+| POST | `/admin/reply` | Send a manual WhatsApp reply; JSON: `{"phone":"256...","message":"..."}` |
+| POST | `/admin/handoff/resolve` | Resume automation; JSON: `{"phone":"256..."}` |
+| POST | `/admin/enquiries/status` | Set status; JSON: `{"id":1,"status":"contacted"}` |
+| POST | `/admin/knowledge` | Create/update a knowledge entry |
+| POST | `/admin/memory/delete` | Deactivate a customer's memory; JSON: `{"phone":"256...","key":"business_name"}` |
+
+Valid enquiry statuses: `new`, `contacted`, `negotiating`, `won`, `lost`.
+
+## Deploy
+
+After applying the database migration and setting the new `ADMIN_API_KEY` secret, deploy from the project directory:
+
+```powershell
+npm run check
+npx wrangler secret put ADMIN_API_KEY
+npm run deploy
 ```
 
-```json
-{
-  "to": "2567XXXXXXXX",
-  "message": "Hello from JOES Technologies."
-}
-```
+The command prompts for the admin key; do not put the actual value in a command line or commit it.
 
-Use the recipient's international number with country code. The endpoint accepts 8–15 digits after removing common formatting characters. Keep the API key private; do not put it in browser code or a public website.
-
-WhatsApp free-form text is generally allowed during the 24-hour customer-service window after the recipient messages the business. Outside that window, use an approved message template.
-
-A successful response includes the Meta message ID. That confirms API acceptance, not final delivery; delivery status should be confirmed through webhook events.
-
-## Webhook configuration
-
-Set the callback URL to:
-
-`https://whatsapp-catalog-worker.kaigwaakram123.workers.dev/webhook`
-
-Use the same private verification token in Meta and the Cloudflare secret `WHATSAPP_VERIFY_TOKEN`. Subscribe the WhatsApp Business Account to message events.
-
-## Implementation status
-
-- Cloudflare Worker configuration is present.
-- GET webhook verification is implemented.
-- POST webhook signature validation is implemented.
-- Authenticated outbound text-message endpoint is implemented.
-- Inbound message parsing, delivery-status processing, and catalogue automation remain to be implemented.
+The WhatsApp Cloud API free-form messaging window and Meta template rules still apply to manually sent messages.
