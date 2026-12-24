@@ -279,6 +279,15 @@ async function saveConversation(sql, phone, name, state) {
   `;
 }
 
+async function saveWhatsAppMessage(sql, phone, direction, messageText, messageId = null, messageType = "text") {
+  await sql`
+    INSERT INTO whatsapp_messages
+      (whatsapp_number, direction, message_id, message_type, message_text)
+    VALUES
+      (${phone}, ${direction}, ${messageId}, ${messageType}, ${messageText.slice(0, 4096)})
+  `;
+}
+
 async function listOfferings(sql) {
   const rows = await sql`
     SELECT p.name, p.description, p.item_type, p.price, p.currency,
@@ -372,7 +381,7 @@ async function searchCatalogue(sql, term) {
 }
 
 
-async function generateAiReply(sql, question, env) {
+async function generateAiReply(sql, question, env, phone) {
   if (!env.GEMINI_API_KEY) return null;
 
   try {
@@ -389,6 +398,13 @@ async function generateAiReply(sql, question, env) {
         SELECT name, description, project_status, website_url
         FROM portfolio_projects
         ORDER BY CASE project_status WHEN 'live' THEN 0 ELSE 1 END, name
+        LIMIT 20
+      `,
+      sql`
+        SELECT direction, message_text
+        FROM whatsapp_messages
+        WHERE whatsapp_number = ${phone}
+        ORDER BY created_at DESC, id DESC
         LIMIT 20
       `,
     ]);
@@ -411,6 +427,16 @@ async function generateAiReply(sql, question, env) {
       status: item.project_status,
       url: item.website_url,
     }));
+    const orderedHistory = history.reverse();
+    const firstCustomerMessage = orderedHistory.findIndex((item) => item.direction === "incoming");
+    const usableHistory = firstCustomerMessage >= 0 ? orderedHistory.slice(firstCustomerMessage) : [];
+    const conversationContents = usableHistory.map((item) => ({
+      role: item.direction === "incoming" ? "user" : "model",
+      parts: [{ text: item.message_text.slice(0, 1500) }],
+    }));
+    if (!conversationContents.length) {
+      conversationContents.push({ role: "user", parts: [{ text: question.slice(0, 1500) }] });
+    }
     const systemInstruction = [
       "You are Joes Catalog, the WhatsApp customer-support and sales assistant for JOES TECHNOLOGIES.",
       "Represent the company professionally, accurately, and concisely. Use clear, friendly language and occasional suitable emoji.",
@@ -427,12 +453,14 @@ async function generateAiReply(sql, question, env) {
       "Answer the customer's actual question. Do not force a menu response unless they ask for the menu.",
       "Keep WhatsApp replies concise, normally under 900 characters. Do not ask for or repeat personal identifiers unless essential to the enquiry.",
     ].join("\n");
-    const prompt = [
+    const contextMessage = [
       "Verified catalogue data (JSON): " + JSON.stringify(catalogueContext),
       "Portfolio data (JSON): " + JSON.stringify(portfolioContext),
-      "Customer message: " + question.slice(0, 1500),
-      "Write the WhatsApp reply now.",
+      "Use the preceding WhatsApp conversation as context. Respond to the latest customer message.",
     ].join("\n\n");
+    conversationContents[conversationContents.length - 1].parts[0].text =
+      contextMessage + "\n\nLatest conversation message: "
+      + conversationContents[conversationContents.length - 1].parts[0].text;
 
     const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
     const endpoint = "https://generativelanguage.googleapis.com/v1beta/models/"
@@ -445,7 +473,7 @@ async function generateAiReply(sql, question, env) {
       },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemInstruction }] },
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        contents: conversationContents,
         generationConfig: { temperature: 0.35, maxOutputTokens: 450 },
       }),
       signal: AbortSignal.timeout(18000),
@@ -504,7 +532,7 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
     reply = await getServiceResponse(sql, selectedService);
   } else if (mentionedService) {
     await saveConversation(sql, phone, customerName, "idle");
-    reply = await generateAiReply(sql, incomingText, env)
+    reply = await generateAiReply(sql, incomingText, env, phone)
       || await getServiceResponse(sql, mentionedService);
   } else if (/^\d+$/.test(command)) {
     await saveConversation(sql, phone, customerName, "idle");
@@ -531,7 +559,7 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
     reply = "Thank you. Your enquiry has been recorded for the JOES TECHNOLOGIES team. We will follow up with you on WhatsApp.";
   } else {
     await saveConversation(sql, phone, customerName, "idle");
-    reply = await generateAiReply(sql, incomingText, env)
+    reply = await generateAiReply(sql, incomingText, env, phone)
       || await searchCatalogue(sql, incomingText.slice(0, 120));
   }
 
@@ -544,6 +572,15 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   );
   if (!result.ok) {
     console.error("Catalogue reply was not delivered", { messageId: message.id, status: result.status });
+  } else {
+    await saveWhatsAppMessage(
+      sql,
+      phone,
+      "outgoing",
+      reply,
+      result.messageId,
+      "text",
+    );
   }
 }
 
@@ -577,6 +614,15 @@ async function handleIncomingWebhook(payload, env) {
             RETURNING message_id
           `;
           if (!claim) continue;
+
+          await saveWhatsAppMessage(
+            sql,
+            from,
+            "incoming",
+            incomingText,
+            incoming.id || null,
+            incoming.type || "text",
+          );
 
           await processCustomerMessage(
             sql,
