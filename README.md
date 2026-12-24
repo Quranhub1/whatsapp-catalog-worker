@@ -39,7 +39,8 @@ Run the SQL files against the same Neon database referenced by `DATABASE_URL`, i
 2. `sql/whatsapp-customer-memory.sql`
 3. `sql/whatsapp-improvements.sql`
 4. `sql/whatsapp-phase-2.sql` (already applied for follow-up reminders and agent ownership)
-5. `sql/whatsapp-phases-3-5.sql` (new quotations, analytics, projects, milestones and payments migration)
+5. `sql/whatsapp-phases-3-5.sql` (quotations, analytics, projects, milestones and payments migration)
+6. `sql/whatsapp-operations-enhancements.sql` (internal sales notes, enquiry/conversation staff assignment and follow-up history)
 
 The improvements migration creates the approved knowledge base, structured sales-enquiry records, handover records, analytics events and conversation workflow columns. It seeds three initial approved knowledge entries. Review and extend these through the authenticated knowledge API.
 
@@ -51,7 +52,9 @@ The improvements migration creates the approved knowledge base, structured sales
 - The bot must say when approved information does not establish an answer; it must not invent capabilities or quotes.
 - Guided project enquiry captures service, organisation/project size, required features, budget and timeline.
 - Customers can request a human; automation pauses for that number until an administrator resolves the handover.
-- Admin dashboard includes sales enquiries, customer conversations, human handoffs and follow-up reminders.
+- Admin dashboard includes searchable sales enquiries and conversations, staff assignment, internal sales notes, duplicate-number warnings, human handoffs and reschedulable follow-up reminders with history.
+- Quotations and payment receipts can be formatted for printing or saved as PDF through the browser print dialog; expired quotations are automatically marked expired.
+- Analytics include enquiry win rate, quotation acceptance rate, monthly confirmed collections and CSV exports. Projects show milestone-based progress and overdue milestones.
 - Quotations are generated from saved enquiries with server-calculated totals, discount/tax validation, approval before sending, and WhatsApp delivery. Customers can reply `ACCEPT` or `REJECT` to the latest sent quotation.
 - Sales analytics report enquiry status, quotation pipeline, service demand, confirmed collections and follow-up activity.
 - Won enquiries or accepted quotations can become projects. Projects support milestone tracking, project status, payment records and outstanding-balance calculations.
@@ -65,6 +68,9 @@ Send the separate admin key in the `Authorization: Bearer` header or `x-admin-ap
 | GET | `/admin/overview` | Enquiry, handover and conversation counts |
 | GET | `/admin/conversations` | Recent conversations |
 | GET | `/admin/conversations?phone=256...` | Message history for one customer |
+| GET | `/admin/conversations?search=term` | Search conversations by customer, number or message |
+| GET | `/admin/follow-ups` | Scheduled follow-up reminders |
+| GET | `/admin/follow-ups/history?enquiry_id=1` | Follow-up completion and reschedule history |
 | GET | `/admin/handoffs` | Open/claimed handovers |
 | GET | `/admin/enquiries` | Sales enquiries |
 | GET | `/admin/knowledge` | Approved knowledge entries |
@@ -83,6 +89,10 @@ Send the separate admin key in the `Authorization: Bearer` header or `x-admin-ap
 | POST | `/admin/reply` | Send a manual WhatsApp reply; JSON: `{"phone":"256...","message":"..."}` |
 | POST | `/admin/handoff/resolve` | Resume automation; JSON: `{"phone":"256..."}` |
 | POST | `/admin/enquiries/status` | Set status; JSON: `{"id":1,"status":"contacted"}` |
+| POST | `/admin/enquiries/update` | Save internal notes and staff assignment |
+| POST | `/admin/conversations/assign` | Assign a customer conversation to a staff member |
+| POST | `/admin/follow-ups/reschedule` | Reschedule a reminder with `id` and ISO `scheduled_for` |
+| POST | `/admin/follow-ups/complete` | Record a completed follow-up and schedule the next reminder |
 | POST | `/admin/knowledge` | Create/update a knowledge entry |
 | POST | `/admin/memory/delete` | Deactivate a customer's memory; JSON: `{"phone":"256...","key":"business_name"}` |
 
