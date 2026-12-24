@@ -841,7 +841,11 @@ async function handleIncomingWebhook(payload, env) {
             incoming.type || "text",
           );
 
-          await extractCustomerMemories(sql, from, env);
+          const durableSignal = /\b(remember|my business|our business|i own|i run|we are|my project|our project|i need|we need|my budget|our budget|prefer|my name is|i am called)\b/i.test(incomingText);
+          const [memoryCount] = await sql`SELECT COUNT(*)::int AS count FROM whatsapp_messages WHERE whatsapp_number=${from} AND direction='incoming'`;
+          if (durableSignal || (memoryCount?.count || 0) % 5 === 0) {
+            await extractCustomerMemories(sql, from, env);
+          }
 
           await processCustomerMessage(
             sql,
