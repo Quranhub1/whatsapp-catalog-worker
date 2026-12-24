@@ -1308,7 +1308,47 @@ async function handleIncomingWebhook(payload, env) {
   }
 }
 
+async function runFollowUpScheduler(env) {
+  if (!env.DATABASE_URL) return;
+  const sql = neon(env.DATABASE_URL);
+  const rows = await sql`
+    WITH due AS (
+      SELECT e.id,e.customer_name,e.whatsapp_number,e.service_interest,e.next_follow_up_at,e.follow_up_count,
+        CASE WHEN e.follow_up_count=0 THEN '24-hour'
+             WHEN e.follow_up_count=1 THEN '3-day'
+             WHEN e.follow_up_count=2 THEN '7-day' ELSE 'general' END AS reminder_stage
+      FROM whatsapp_sales_enquiries e
+      WHERE e.status IN ('new','contacted','negotiating')
+        AND e.next_follow_up_at IS NOT NULL AND e.next_follow_up_at <= NOW()
+        AND e.follow_up_count < 3
+        AND NOT EXISTS (SELECT 1 FROM whatsapp_conversations c
+          WHERE c.whatsapp_number=e.whatsapp_number AND c.handoff_active=TRUE)
+      ORDER BY e.next_follow_up_at ASC LIMIT 100
+    ), claimed AS (
+      INSERT INTO whatsapp_followup_alerts(enquiry_id,scheduled_for,follow_up_count,reminder_stage)
+      SELECT id,next_follow_up_at,follow_up_count,reminder_stage FROM due
+      ON CONFLICT(enquiry_id,scheduled_for,follow_up_count) DO NOTHING
+      RETURNING enquiry_id,scheduled_for,reminder_stage
+    ), notified AS (
+      INSERT INTO whatsapp_admin_notifications(notification_type,title,message,entity_type,entity_id)
+      SELECT 'follow_up_due','Customer follow-up due: ' || COALESCE(d.customer_name,d.whatsapp_number),
+        'A ' || c.reminder_stage || ' follow-up is due for ' || COALESCE(d.service_interest,'a customer enquiry') ||
+        '. Open the enquiry in the dashboard and contact the customer manually.',
+        'sales_enquiry',c.enquiry_id::text
+      FROM claimed c JOIN due d ON d.id=c.enquiry_id
+      RETURNING id
+    )
+    SELECT COUNT(*)::int AS created FROM notified
+  `
+  return Number(rows[0]?.created || 0);
+}
+
 export default {
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(runFollowUpScheduler(env).catch((error) => {
+      console.error("Follow-up reminder scheduler failed", { error: String(error) });
+    }));
+  },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
