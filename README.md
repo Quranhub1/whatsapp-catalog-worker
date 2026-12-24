@@ -72,6 +72,8 @@ Valid enquiry statuses: `new`, `contacted`, `negotiating`, `won`, `lost`.
 
 ## Deploy
 
+Run `npm run check` locally before deployment; GitHub Actions also runs `node --check src/index.js` on pushes and pull requests to `main`.
+
 After applying the database migration and setting the new `ADMIN_API_KEY` secret, deploy from the project directory:
 
 ```powershell
