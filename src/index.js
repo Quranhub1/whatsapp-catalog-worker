@@ -1,3 +1,4 @@
+import ADMIN_DASHBOARD_HTML from "./admin-dashboard.js";
 import { neon } from "@neondatabase/serverless";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
@@ -905,6 +906,19 @@ export default {
     if (url.pathname === "/" && request.method === "GET") {
       return new Response("WhatsApp Catalog Worker is live", {
         headers: { "content-type": "text/plain; charset=utf-8" },
+      });
+    }
+
+    if (url.pathname === "/admin" || url.pathname === "/admin/dashboard") {
+      if (request.method !== "GET") return new Response("Method not allowed", { status: 405 });
+      return new Response(ADMIN_DASHBOARD_HTML, {
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "no-referrer",
+          "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+        },
       });
     }
 
