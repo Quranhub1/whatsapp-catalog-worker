@@ -38,6 +38,8 @@ Run the SQL files against the same Neon database referenced by `DATABASE_URL`, i
 1. `sql/whatsapp-runtime.sql`
 2. `sql/whatsapp-customer-memory.sql`
 3. `sql/whatsapp-improvements.sql`
+4. `sql/whatsapp-phase-2.sql` (already applied for follow-up reminders and agent ownership)
+5. `sql/whatsapp-phases-3-5.sql` (new quotations, analytics, projects, milestones and payments migration)
 
 The improvements migration creates the approved knowledge base, structured sales-enquiry records, handover records, analytics events and conversation workflow columns. It seeds three initial approved knowledge entries. Review and extend these through the authenticated knowledge API.
 
@@ -49,7 +51,10 @@ The improvements migration creates the approved knowledge base, structured sales
 - The bot must say when approved information does not establish an answer; it must not invent capabilities or quotes.
 - Guided project enquiry captures service, organisation/project size, required features, budget and timeline.
 - Customers can request a human; automation pauses for that number until an administrator resolves the handover.
-- Admin endpoints provide conversation lists/history, handovers, enquiry status updates, manual replies, knowledge-base editing and memory deletion.
+- Admin dashboard includes sales enquiries, customer conversations, human handoffs and follow-up reminders.
+- Quotations are generated from saved enquiries with server-calculated totals, discount/tax validation, approval before sending, and WhatsApp delivery. Customers can reply `ACCEPT` or `REJECT` to the latest sent quotation.
+- Sales analytics report enquiry status, quotation pipeline, service demand, confirmed collections and follow-up activity.
+- Won enquiries or accepted quotations can become projects. Projects support milestone tracking, project status, payment records and outstanding-balance calculations.
 
 ## Admin API
 
@@ -63,6 +68,18 @@ Send the separate admin key in the `Authorization: Bearer` header or `x-admin-ap
 | GET | `/admin/handoffs` | Open/claimed handovers |
 | GET | `/admin/enquiries` | Sales enquiries |
 | GET | `/admin/knowledge` | Approved knowledge entries |
+| GET | `/admin/analytics?days=30` | Sales and operational analytics (7–365 days) |
+| GET | `/admin/quotes` | Quotations and approval states |
+| GET | `/admin/projects` | Projects, milestones and payment summaries |
+| POST | `/admin/quotes` | Create a draft quotation from an enquiry |
+| POST | `/admin/quotes/update` | Edit a draft quotation |
+| POST | `/admin/quotes/status` | Approve a draft or record a sent quote response |
+| POST | `/admin/quotes/send` | Send an approved quotation through WhatsApp |
+| POST | `/admin/projects` | Create a project from a won enquiry or accepted quotation |
+| POST | `/admin/projects/update` | Update project status |
+| POST | `/admin/projects/milestones` | Add a project milestone |
+| POST | `/admin/projects/milestones/update` | Update milestone status |
+| POST | `/admin/projects/payments` | Record a project payment
 | POST | `/admin/reply` | Send a manual WhatsApp reply; JSON: `{"phone":"256...","message":"..."}` |
 | POST | `/admin/handoff/resolve` | Resume automation; JSON: `{"phone":"256..."}` |
 | POST | `/admin/enquiries/status` | Set status; JSON: `{"id":1,"status":"contacted"}` |
@@ -73,7 +90,7 @@ Valid enquiry statuses: `new`, `contacted`, `negotiating`, `won`, `lost`.
 
 ## Deploy
 
-Run `npm run check` locally before deployment; GitHub Actions also runs `node --check src/index.js` on pushes and pull requests to `main`.
+Run `npm run check` locally before deployment; GitHub Actions runs syntax checks for both `src/index.js` and `src/admin-dashboard.js` on pushes and pull requests to `main`.
 
 After applying the database migration and setting the new `ADMIN_API_KEY` secret, deploy from the project directory:
 
