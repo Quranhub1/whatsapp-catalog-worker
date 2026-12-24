@@ -124,3 +124,29 @@ CREATE TABLE IF NOT EXISTS whatsapp_followup_alerts (
 );
 CREATE INDEX IF NOT EXISTS whatsapp_followup_alerts_created_idx
   ON whatsapp_followup_alerts(created_at DESC);
+
+
+-- Staff accounts use PBKDF2 password hashes and hashed, expiring session tokens.
+-- No default user or password is created by this migration.
+CREATE TABLE IF NOT EXISTS whatsapp_admin_users (
+  id BIGSERIAL PRIMARY KEY,
+  email VARCHAR(180) NOT NULL UNIQUE,
+  full_name VARCHAR(120) NOT NULL,
+  password_hash CHAR(64) NOT NULL,
+  password_salt CHAR(32) NOT NULL,
+  role VARCHAR(20) NOT NULL CHECK(role IN ('admin','sales','finance','inventory','viewer')),
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  failed_attempts INTEGER NOT NULL DEFAULT 0,
+  locked_until TIMESTAMPTZ,
+  last_login_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS whatsapp_admin_sessions (
+  token_hash CHAR(64) PRIMARY KEY,
+  user_id BIGINT NOT NULL REFERENCES whatsapp_admin_users(id) ON DELETE CASCADE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS whatsapp_admin_sessions_expiry_idx ON whatsapp_admin_sessions(expires_at);

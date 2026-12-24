@@ -1,6 +1,6 @@
 import ADMIN_DASHBOARD_HTML from "./admin-dashboard.js";
 import { neon } from "@neondatabase/serverless";
-import { handleOperationsRequest } from "./operations-suite.js";
+import { handleOperationsRequest, handleStaffAuth, getStaffSession, staffCanAccess } from "./operations-suite.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -543,10 +543,16 @@ function formatQuoteMessage(quote) {
 
 async function handleAdminRequest(request, env, sql) {
   if (!env.ADMIN_API_KEY) return Response.json({ error: "Admin API is not configured." }, { status: 503 });
-  const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "")
-    || request.headers.get("x-admin-api-key") || "";
-  if (!constantTimeEqual(supplied, env.ADMIN_API_KEY)) return Response.json({ error: "Unauthorized" }, { status: 401 });
   const url = new URL(request.url);
+  const staffAuthResponse = await handleStaffAuth(request, sql);
+  if (staffAuthResponse) return staffAuthResponse;
+  const supplied = request.headers.get("authorization")?.replace(/^Bearer\\s+/i, "")
+    || request.headers.get("x-admin-api-key") || "";
+  const masterAccess = constantTimeEqual(supplied, env.ADMIN_API_KEY);
+  const staffSession = masterAccess ? null : await getStaffSession(request, sql);
+  if (!masterAccess && !staffSession) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  if (staffSession && !staffCanAccess(url.pathname, request.method, staffSession.role))
+    return Response.json({ error: "Your staff role does not have permission to perform this action." }, { status: 403 });
   const operationsResponse = await handleOperationsRequest(request, sql);
   if (operationsResponse) return operationsResponse;
   if (request.method === "GET" && url.pathname === "/admin/overview") {
