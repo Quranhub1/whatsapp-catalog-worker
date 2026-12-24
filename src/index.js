@@ -385,7 +385,7 @@ async function generateAiReply(sql, question, env, phone) {
   if (!env.GEMINI_API_KEY) return null;
 
   try {
-    const [products, projects] = await Promise.all([
+    const [products, projects, history] = await Promise.all([
       sql`
         SELECT p.name, p.description, p.item_type, p.price, p.currency,
                p.is_available, p.website_url, c.name AS category_name
