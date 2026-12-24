@@ -679,7 +679,7 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   const name = typeof message.customerName === "string" ? message.customerName.slice(0, 120) : "";
   const command = normalizeCommand(incomingText);
   const [conversation] = await sql`
-    SELECT state, customer_name
+    SELECT state, customer_name, handoff_active, enquiry_step, enquiry_data
     FROM whatsapp_conversations
     WHERE whatsapp_number = ${phone}
     LIMIT 1
@@ -688,7 +688,7 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   const customerName = name || conversation?.customer_name || null;
 
   let reply;
-  const handoffRequested = /\\b(human|agent|representative|staff member|speak to someone|talk to someone|complaint|refund)\\b/i.test(incomingText);
+  const handoffRequested = /\b(human|agent|representative|staff member|speak to someone|talk to someone|complaint|refund)\b/i.test(incomingText);
   if (conversation?.handoff_active) {
     reply = "Your conversation is waiting for a JOES TECHNOLOGIES team member. Automated replies are paused for this chat. You can send additional details while you wait.";
   } else if (handoffRequested) {
