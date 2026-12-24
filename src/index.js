@@ -474,8 +474,8 @@ async function searchApprovedKnowledge(sql, question) {
     ORDER BY updated_at DESC
     LIMIT 80
   `;
-  const terms = String(question || "").toLowerCase().replace(/[^a-z0-9\\s]/g, " ")
-    .split(/\\s+/).filter((term) => term.length > 2);
+  const terms = String(question || "").toLowerCase().replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/).filter((term) => term.length > 2);
   return rows.map((row) => {
     const haystack = (row.title + " " + row.content + " " + (row.keywords || []).join(" ")).toLowerCase();
     const score = terms.reduce((n, term) => n + (haystack.includes(term) ? (row.title.toLowerCase().includes(term) ? 3 : 1) : 0), 0);
@@ -486,7 +486,7 @@ async function searchApprovedKnowledge(sql, question) {
 
 async function handleAdminRequest(request, env, sql) {
   if (!env.ADMIN_API_KEY) return Response.json({ error: "Admin API is not configured." }, { status: 503 });
-  const supplied = request.headers.get("authorization")?.replace(/^Bearer\\s+/i, "")
+  const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "")
     || request.headers.get("x-admin-api-key") || "";
   if (!constantTimeEqual(supplied, env.ADMIN_API_KEY)) return Response.json({ error: "Unauthorized" }, { status: 401 });
   const url = new URL(request.url);
@@ -521,7 +521,7 @@ async function handleAdminRequest(request, env, sql) {
     let input;
     try { input = await request.json(); } catch { return Response.json({ error: "Invalid JSON" }, { status: 400 }); }
     if (url.pathname === "/admin/reply") {
-      const phone = typeof input.phone === "string" ? input.phone.replace(/\\D/g, "") : "";
+      const phone = typeof input.phone === "string" ? input.phone.replace(/\D/g, "") : "";
       const message = typeof input.message === "string" ? input.message.trim() : "";
       if (!/^\\d{8,15}$/.test(phone) || !message || message.length > 4096) return Response.json({ error: "Provide a valid phone and message." }, { status: 400 });
       const sent = await sendWhatsAppMessage(env.WHATSAPP_PHONE_NUMBER_ID, env.WHATSAPP_ACCESS_TOKEN, phone, message, env);
@@ -530,7 +530,7 @@ async function handleAdminRequest(request, env, sql) {
       return Response.json({ success: true, message_id: sent.messageId });
     }
     if (url.pathname === "/admin/handoff/resolve") {
-      const phone = typeof input.phone === "string" ? input.phone.replace(/\\D/g, "") : "";
+      const phone = typeof input.phone === "string" ? input.phone.replace(/\D/g, "") : "";
       if (!phone) return Response.json({ error: "Phone is required." }, { status: 400 });
       await sql`UPDATE whatsapp_conversations SET handoff_active=FALSE,handoff_reason=NULL,updated_at=NOW() WHERE whatsapp_number=${phone}`;
       await sql`UPDATE whatsapp_handoffs SET status='resolved',resolved_at=NOW(),updated_at=NOW() WHERE whatsapp_number=${phone} AND status <> 'resolved'`;
@@ -557,7 +557,7 @@ async function handleAdminRequest(request, env, sql) {
       return Response.json({ success: true });
     }
     if (url.pathname === "/admin/memory/delete") {
-      const phone = typeof input.phone === "string" ? input.phone.replace(/\\D/g, "") : "";
+      const phone = typeof input.phone === "string" ? input.phone.replace(/\D/g, "") : "";
       const key = typeof input.key === "string" ? input.key : "";
       if (!/^\\d{8,15}$/.test(phone) || !/^[a-z0-9_]{2,80}$/i.test(key)) return Response.json({ error: "Invalid phone or memory key." }, { status: 400 });
       await sql`UPDATE whatsapp_customer_memories SET is_active=FALSE,updated_at=NOW() WHERE whatsapp_number=${phone} AND memory_key=${key}`;
@@ -720,6 +720,7 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   if (conversation?.handoff_active) {
     reply = "Your conversation is waiting for a JOES TECHNOLOGIES team member. Automated replies are paused for this chat. You can send additional details while you wait.";
   } else if (handoffRequested) {
+    await saveConversation(sql, phone, customerName, "idle");
     await sql`
       INSERT INTO whatsapp_handoffs (whatsapp_number, customer_name, reason)
       VALUES (${phone}, ${customerName}, ${incomingText.slice(0, 500)})
