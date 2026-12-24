@@ -74,7 +74,7 @@ export function staffCanAccess(path, method, role) {
   if (method === "GET") return true;
   if (role === "admin") return true;
   if (role === "viewer") return false;
-  if (role === "sales") return ["/admin/conversations/reply","/admin/conversations/assign","/admin/enquiries","/admin/pipeline","/admin/handoffs","/admin/quotes"].some((p) => path === p || path.startsWith(p + "/"));
+  if (role === "sales") return ["/admin/reply","/admin/conversations/assign","/admin/enquiries","/admin/pipeline","/admin/handoffs","/admin/quotes","/admin/projects"].some((p) => path === p || path.startsWith(p + "/"));
   if (role === "finance") return ["/admin/invoices","/admin/quotes","/admin/projects/payments","/admin/payments"].some((p) => path === p || path.startsWith(p + "/"));
   if (role === "inventory") return path.startsWith("/admin/inventory/") || /^\/admin\/notifications\/\d+\/read$/.test(path);
   return false;
