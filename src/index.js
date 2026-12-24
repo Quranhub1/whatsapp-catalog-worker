@@ -509,6 +509,14 @@ async function handleAdminRequest(request, env, sql) {
     const rows = await sql`SELECT * FROM whatsapp_handoffs WHERE status <> 'resolved' ORDER BY created_at ASC LIMIT 100`;
     return Response.json({ handoffs: rows });
   }
+  if (request.method === "GET" && url.pathname === "/admin/enquiries") {
+    const rows = await sql`SELECT * FROM whatsapp_sales_enquiries ORDER BY created_at DESC LIMIT 200`;
+    return Response.json({ enquiries: rows });
+  }
+  if (request.method === "GET" && url.pathname === "/admin/knowledge") {
+    const rows = await sql`SELECT id,title,content,keywords,source_label,is_published,updated_at FROM whatsapp_knowledge_base ORDER BY updated_at DESC LIMIT 200`;
+    return Response.json({ knowledge: rows });
+  }
   if (request.method === "POST") {
     let input;
     try { input = await request.json(); } catch { return Response.json({ error: "Invalid JSON" }, { status: 400 }); }
@@ -533,6 +541,26 @@ async function handleAdminRequest(request, env, sql) {
       const status = input.status;
       if (!Number.isSafeInteger(id) || !["new","contacted","negotiating","won","lost"].includes(status)) return Response.json({ error: "Invalid enquiry ID or status." }, { status: 400 });
       await sql`UPDATE whatsapp_sales_enquiries SET status=${status},updated_at=NOW() WHERE id=${id}`;
+      return Response.json({ success: true });
+    }
+    if (url.pathname === "/admin/knowledge") {
+      const title = typeof input.title === "string" ? input.title.trim().slice(0,180) : "";
+      const content = typeof input.content === "string" ? input.content.trim().slice(0,10000) : "";
+      const keywords = Array.isArray(input.keywords) ? input.keywords.filter((v) => typeof v === "string").slice(0,30) : [];
+      const source = typeof input.source_label === "string" ? input.source_label.slice(0,180) : "Admin-approved knowledge";
+      if (!title || !content) return Response.json({ error: "Title and content are required." }, { status: 400 });
+      if (Number.isSafeInteger(Number(input.id)) && Number(input.id) > 0) {
+        await sql`UPDATE whatsapp_knowledge_base SET title=${title},content=${content},keywords=${keywords},source_label=${source},is_published=${input.is_published !== false},updated_at=NOW() WHERE id=${Number(input.id)}`;
+      } else {
+        await sql`INSERT INTO whatsapp_knowledge_base (title,content,keywords,source_label,is_published) VALUES (${title},${content},${keywords},${source},${input.is_published !== false})`;
+      }
+      return Response.json({ success: true });
+    }
+    if (url.pathname === "/admin/memory/delete") {
+      const phone = typeof input.phone === "string" ? input.phone.replace(/\\D/g, "") : "";
+      const key = typeof input.key === "string" ? input.key : "";
+      if (!/^\\d{8,15}$/.test(phone) || !/^[a-z0-9_]{2,80}$/i.test(key)) return Response.json({ error: "Invalid phone or memory key." }, { status: 400 });
+      await sql`UPDATE whatsapp_customer_memories SET is_active=FALSE,updated_at=NOW() WHERE whatsapp_number=${phone} AND memory_key=${key}`;
       return Response.json({ success: true });
     }
   }
