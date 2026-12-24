@@ -624,7 +624,7 @@ async function handleAdminRequest(request, env, sql) {
     if (url.pathname === "/admin/quotes") {
       const enquiryId = Number(input.enquiry_id);
       if (!Number.isSafeInteger(enquiryId) || enquiryId <= 0) return Response.json({ error: "A valid enquiry is required." }, { status: 400 });
-      const enquiryRows = await sql\`SELECT * FROM whatsapp_sales_enquiries WHERE id=\${enquiryId} LIMIT 1\`;
+      const enquiryRows = await sql`SELECT * FROM whatsapp_sales_enquiries WHERE id=${enquiryId} LIMIT 1`;
       if (!enquiryRows.length) return Response.json({ error: "Enquiry not found." }, { status: 404 });
       let items, totals;
       try { items = buildQuoteItems(input.items); totals = quoteTotals(items, input.discount_amount, input.tax_rate); }
@@ -633,16 +633,16 @@ async function handleAdminRequest(request, env, sql) {
       const title = typeof input.title === "string" && input.title.trim() ? input.title.trim().slice(0,180) : (enquiry.service_interest || "Project quotation").slice(0,180);
       const terms = typeof input.terms === "string" ? input.terms.trim().slice(0,3000) : "Third-party fees and recurring services are excluded unless expressly listed. Work begins after written approval and agreed initial payment.";
       const validUntil = typeof input.valid_until === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.valid_until) ? input.valid_until : null;
-      const rows = await sql\`
+      const rows = await sql`
         INSERT INTO whatsapp_quotes
           (enquiry_id,whatsapp_number,customer_name,title,currency,items,subtotal,discount_amount,tax_amount,total_amount,terms,valid_until)
         VALUES
-          (\${enquiryId},\${enquiry.whatsapp_number},\${enquiry.customer_name},\${title},'UGX',\${JSON.stringify(items)}::jsonb,\${totals.subtotal},\${totals.discount_amount},\${totals.tax_amount},\${totals.total_amount},\${terms},\${validUntil})
+          (${enquiryId},${enquiry.whatsapp_number},${enquiry.customer_name},${title},'UGX',${JSON.stringify(items)}::jsonb,${totals.subtotal},${totals.discount_amount},${totals.tax_amount},${totals.total_amount},${terms},${validUntil})
         RETURNING *
-      \`;
+      `;
       const quote = rows[0];
       const quoteNumber = "JTS-Q-" + new Date().getUTCFullYear() + "-" + String(quote.id).padStart(5,"0");
-      await sql\`UPDATE whatsapp_quotes SET quote_number=\${quoteNumber},updated_at=NOW() WHERE id=\${quote.id}\`;
+      await sql`UPDATE whatsapp_quotes SET quote_number=${quoteNumber},updated_at=NOW() WHERE id=${quote.id}`;
       return Response.json({ success: true, quote: { ...quote, quote_number: quoteNumber } }, { status: 201 });
     }
     if (url.pathname === "/admin/quotes/update") {
@@ -654,13 +654,13 @@ async function handleAdminRequest(request, env, sql) {
       const title = typeof input.title === "string" && input.title.trim() ? input.title.trim().slice(0,180) : "Project quotation";
       const terms = typeof input.terms === "string" ? input.terms.trim().slice(0,3000) : "";
       const validUntil = typeof input.valid_until === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.valid_until) ? input.valid_until : null;
-      const rows = await sql\`
-        UPDATE whatsapp_quotes SET title=\${title},items=\${JSON.stringify(items)}::jsonb,
-          subtotal=\${totals.subtotal},discount_amount=\${totals.discount_amount},
-          tax_amount=\${totals.tax_amount},total_amount=\${totals.total_amount},
-          terms=\${terms},valid_until=\${validUntil},updated_at=NOW()
-        WHERE id=\${id} AND status='draft' RETURNING id
-      \`;
+      const rows = await sql`
+        UPDATE whatsapp_quotes SET title=${title},items=${JSON.stringify(items)}::jsonb,
+          subtotal=${totals.subtotal},discount_amount=${totals.discount_amount},
+          tax_amount=${totals.tax_amount},total_amount=${totals.total_amount},
+          terms=${terms},valid_until=${validUntil},updated_at=NOW()
+        WHERE id=${id} AND status='draft' RETURNING id
+      `;
       if (!rows.length) return Response.json({ error: "Only draft quotations can be edited." }, { status: 409 });
       return Response.json({ success: true });
     }
@@ -668,44 +668,44 @@ async function handleAdminRequest(request, env, sql) {
       const id = Number(input.id);
       const status = input.status;
       if (!Number.isSafeInteger(id) || id <= 0 || !["approved","accepted","rejected","expired"].includes(status)) return Response.json({ error: "Invalid quote ID or status." }, { status: 400 });
-      const rows = await sql\`
-        UPDATE whatsapp_quotes SET status=\${status},
-          approved_at=CASE WHEN \${status}='approved' THEN NOW() ELSE approved_at END,
-          responded_at=CASE WHEN \${status} IN ('accepted','rejected') THEN NOW() ELSE responded_at END,
+      const rows = await sql`
+        UPDATE whatsapp_quotes SET status=${status},
+          approved_at=CASE WHEN ${status}='approved' THEN NOW() ELSE approved_at END,
+          responded_at=CASE WHEN ${status} IN ('accepted','rejected') THEN NOW() ELSE responded_at END,
           updated_at=NOW()
-        WHERE id=\${id} AND ((status='draft' AND \${status}='approved') OR (status='sent' AND \${status} IN ('accepted','rejected','expired')))
+        WHERE id=${id} AND ((status='draft' AND ${status}='approved') OR (status='sent' AND ${status} IN ('accepted','rejected','expired')))
         RETURNING id,status
-      \`;
+      `;
       if (!rows.length) return Response.json({ error: "Invalid quotation state transition. Drafts must be approved before sending; customer responses require a sent quote." }, { status: 409 });
-      if (status === "accepted") await sql\`UPDATE whatsapp_sales_enquiries SET status='won',updated_at=NOW() WHERE id=(SELECT enquiry_id FROM whatsapp_quotes WHERE id=\${id})\`;
-      if (status === "rejected") await sql\`UPDATE whatsapp_sales_enquiries SET status='lost',updated_at=NOW() WHERE id=(SELECT enquiry_id FROM whatsapp_quotes WHERE id=\${id}) AND status <> 'won'\`;
+      if (status === "accepted") await sql`UPDATE whatsapp_sales_enquiries SET status='won',updated_at=NOW() WHERE id=(SELECT enquiry_id FROM whatsapp_quotes WHERE id=${id})`;
+      if (status === "rejected") await sql`UPDATE whatsapp_sales_enquiries SET status='lost',updated_at=NOW() WHERE id=(SELECT enquiry_id FROM whatsapp_quotes WHERE id=${id}) AND status <> 'won'`;
       return Response.json({ success: true, quote: rows[0] });
     }
     if (url.pathname === "/admin/quotes/send") {
       const id = Number(input.id);
       if (!Number.isSafeInteger(id) || id <= 0) return Response.json({ error: "A valid quote ID is required." }, { status: 400 });
-      const rows = await sql\`SELECT * FROM whatsapp_quotes WHERE id=\${id} AND status='approved' LIMIT 1\`;
+      const rows = await sql`SELECT * FROM whatsapp_quotes WHERE id=${id} AND status='approved' LIMIT 1`;
       if (!rows.length) return Response.json({ error: "Only an approved quotation can be sent." }, { status: 409 });
       const quote = rows[0];
       const message = formatQuoteMessage(quote);
       const sent = await sendWhatsAppMessage(env.WHATSAPP_PHONE_NUMBER_ID,env.WHATSAPP_ACCESS_TOKEN,quote.whatsapp_number,message,env);
       if (!sent.ok) return Response.json({ error: sent.error || "WhatsApp send failed." }, { status: 502 });
       await saveWhatsAppMessage(sql,quote.whatsapp_number,"outgoing",message,sent.messageId,"text");
-      await sql\`UPDATE whatsapp_quotes SET status='sent',sent_at=NOW(),updated_at=NOW() WHERE id=\${id} AND status='approved'\`;
+      await sql`UPDATE whatsapp_quotes SET status='sent',sent_at=NOW(),updated_at=NOW() WHERE id=${id} AND status='approved'`;
       return Response.json({ success: true, message_id: sent.messageId });
     }
     if (url.pathname === "/admin/projects") {
       const enquiryId = Number(input.enquiry_id);
       if (!Number.isSafeInteger(enquiryId) || enquiryId <= 0) return Response.json({ error: "A valid enquiry is required." }, { status: 400 });
-      const existing = await sql\`SELECT id FROM whatsapp_projects WHERE enquiry_id=\${enquiryId} LIMIT 1\`;
+      const existing = await sql`SELECT id FROM whatsapp_projects WHERE enquiry_id=${enquiryId} LIMIT 1`;
       if (existing.length) return Response.json({ error: "A project already exists for this enquiry.", project_id: existing[0].id }, { status: 409 });
-      const enquiryRows = await sql\`SELECT * FROM whatsapp_sales_enquiries WHERE id=\${enquiryId} LIMIT 1\`;
+      const enquiryRows = await sql`SELECT * FROM whatsapp_sales_enquiries WHERE id=${enquiryId} LIMIT 1`;
       if (!enquiryRows.length) return Response.json({ error: "Enquiry not found." }, { status: 404 });
       const quoteId = input.quote_id ? Number(input.quote_id) : null;
       let amount = Number(input.agreed_amount || 0);
       let currency = "UGX";
       if (quoteId) {
-        const accepted = await sql\`SELECT total_amount,currency FROM whatsapp_quotes WHERE id=\${quoteId} AND enquiry_id=\${enquiryId} AND status='accepted' LIMIT 1\`;
+        const accepted = await sql`SELECT total_amount,currency FROM whatsapp_quotes WHERE id=${quoteId} AND enquiry_id=${enquiryId} AND status='accepted' LIMIT 1`;
         if (!accepted.length) return Response.json({ error: "The linked quotation must be accepted and belong to this enquiry." }, { status: 409 });
         amount = Number(accepted[0].total_amount); currency = accepted[0].currency;
       } else if (enquiryRows[0].status !== "won") {
@@ -716,21 +716,21 @@ async function handleAdminRequest(request, env, sql) {
       const description = typeof input.description === "string" ? input.description.trim().slice(0,5000) : enquiryRows[0].required_features;
       const startDate = typeof input.start_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.start_date) ? input.start_date : null;
       const targetDate = typeof input.target_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.target_date) ? input.target_date : null;
-      const created = await sql\`
+      const created = await sql`
         INSERT INTO whatsapp_projects(enquiry_id,quote_id,whatsapp_number,customer_name,name,description,agreed_amount,currency,start_date,target_date)
-        VALUES(\${enquiryId},\${quoteId},\${enquiryRows[0].whatsapp_number},\${enquiryRows[0].customer_name},\${name},\${description},\${amount},\${currency},\${startDate},\${targetDate})
+        VALUES(${enquiryId},${quoteId},${enquiryRows[0].whatsapp_number},${enquiryRows[0].customer_name},${name},${description},${amount},${currency},${startDate},${targetDate})
         RETURNING *
-      \`;
+      `;
       const project = created[0];
       const projectCode = "JTS-P-" + new Date().getUTCFullYear() + "-" + String(project.id).padStart(5,"0");
-      await sql\`UPDATE whatsapp_projects SET project_code=\${projectCode} WHERE id=\${project.id}\`;
+      await sql`UPDATE whatsapp_projects SET project_code=${projectCode} WHERE id=${project.id}`;
       return Response.json({ success: true, project: { ...project, project_code: projectCode } }, { status: 201 });
     }
     if (url.pathname === "/admin/projects/update") {
       const id = Number(input.id);
       const status = input.status;
       if (!Number.isSafeInteger(id) || id <= 0 || !["planned","active","on_hold","completed","cancelled"].includes(status)) return Response.json({ error: "Invalid project ID or status." }, { status: 400 });
-      const rows = await sql\`UPDATE whatsapp_projects SET status=\${status},updated_at=NOW() WHERE id=\${id} RETURNING id,status\`;
+      const rows = await sql`UPDATE whatsapp_projects SET status=${status},updated_at=NOW() WHERE id=${id} RETURNING id,status`;
       if (!rows.length) return Response.json({ error: "Project not found." }, { status: 404 });
       return Response.json({ success: true, project: rows[0] });
     }
@@ -739,14 +739,14 @@ async function handleAdminRequest(request, env, sql) {
       const title = typeof input.title === "string" ? input.title.trim().slice(0,180) : "";
       const dueDate = typeof input.due_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.due_date) ? input.due_date : null;
       if (!Number.isSafeInteger(projectId) || projectId <= 0 || !title) return Response.json({ error: "A project and milestone title are required." }, { status: 400 });
-      const rows = await sql\`INSERT INTO whatsapp_project_milestones(project_id,title,description,due_date) VALUES(\${projectId},\${title},\${typeof input.description === "string" ? input.description.slice(0,2000) : ""},\${dueDate}) RETURNING *\`;
+      const rows = await sql`INSERT INTO whatsapp_project_milestones(project_id,title,description,due_date) VALUES(${projectId},${title},${typeof input.description === "string" ? input.description.slice(0,2000) : ""},${dueDate}) RETURNING *`;
       return Response.json({ success: true, milestone: rows[0] }, { status: 201 });
     }
     if (url.pathname === "/admin/projects/milestones/update") {
       const id = Number(input.id);
       const status = input.status;
       if (!Number.isSafeInteger(id) || id <= 0 || !["pending","in_progress","completed","blocked"].includes(status)) return Response.json({ error: "Invalid milestone ID or status." }, { status: 400 });
-      const rows = await sql\`UPDATE whatsapp_project_milestones SET status=\${status},completed_at=CASE WHEN \${status}='completed' THEN NOW() ELSE NULL END,updated_at=NOW() WHERE id=\${id} RETURNING id,status\`;
+      const rows = await sql`UPDATE whatsapp_project_milestones SET status=${status},completed_at=CASE WHEN ${status}='completed' THEN NOW() ELSE NULL END,updated_at=NOW() WHERE id=${id} RETURNING id,status`;
       if (!rows.length) return Response.json({ error: "Milestone not found." }, { status: 404 });
       return Response.json({ success: true, milestone: rows[0] });
     }
@@ -754,19 +754,19 @@ async function handleAdminRequest(request, env, sql) {
       const projectId = Number(input.project_id);
       const amount = Number(input.amount);
       if (!Number.isSafeInteger(projectId) || projectId <= 0 || !Number.isFinite(amount) || amount <= 0 || amount > 100000000000) return Response.json({ error: "A valid project and positive payment amount are required." }, { status: 400 });
-      const projectRows = await sql\`SELECT id,currency,agreed_amount FROM whatsapp_projects WHERE id=\${projectId} LIMIT 1\`;
+      const projectRows = await sql`SELECT id,currency,agreed_amount FROM whatsapp_projects WHERE id=${projectId} LIMIT 1`;
       if (!projectRows.length) return Response.json({ error: "Project not found." }, { status: 404 });
       const project = projectRows[0];
       const paymentStatus = ["pending","confirmed"].includes(input.status) ? input.status : "confirmed";
       if (paymentStatus === "confirmed") {
-        const paidRows = await sql\`SELECT COALESCE(SUM(amount),0)::numeric AS paid FROM whatsapp_project_payments WHERE project_id=\${projectId} AND status='confirmed'\`;
+        const paidRows = await sql`SELECT COALESCE(SUM(amount),0)::numeric AS paid FROM whatsapp_project_payments WHERE project_id=${projectId} AND status='confirmed'`;
         if (Number(paidRows[0].paid) + amount > Number(project.agreed_amount) + 0.01) return Response.json({ error: "This payment exceeds the remaining project balance." }, { status: 409 });
       }
       const method = typeof input.payment_method === "string" ? input.payment_method.slice(0,60) : "";
       const reference = typeof input.reference === "string" ? input.reference.slice(0,120) : "";
       const notes = typeof input.notes === "string" ? input.notes.slice(0,1000) : "";
       const paymentDate = typeof input.payment_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(input.payment_date) ? input.payment_date : null;
-      const rows = await sql\`INSERT INTO whatsapp_project_payments(project_id,amount,currency,payment_method,reference,payment_date,status,notes) VALUES(\${projectId},\${amount},\${project.currency},\${method},\${reference},COALESCE(\${paymentDate}::date,CURRENT_DATE),\${paymentStatus},\${notes}) RETURNING *\`;
+      const rows = await sql`INSERT INTO whatsapp_project_payments(project_id,amount,currency,payment_method,reference,payment_date,status,notes) VALUES(${projectId},${amount},${project.currency},${method},${reference},COALESCE(${paymentDate}::date,CURRENT_DATE),${paymentStatus},${notes}) RETURNING *`;
       return Response.json({ success: true, payment: rows[0] }, { status: 201 });
     }
     if (url.pathname === "/admin/reply") {
@@ -1004,30 +1004,30 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
     reply = "Your conversation is waiting for a JOES TECHNOLOGIES team member. Automated replies are paused for this chat. You can send additional details while you wait.";
   } else if (handoffRequested) {
     await saveConversation(sql, phone, customerName, "idle");
-    await sql\`
+    await sql`
       INSERT INTO whatsapp_handoffs (whatsapp_number, customer_name, reason)
-      VALUES (\${phone}, \${customerName}, \${incomingText.slice(0, 500)})
-    \`;
-    await sql\`
-      UPDATE whatsapp_conversations SET handoff_active=TRUE, handoff_reason=\${incomingText.slice(0, 500)}, updated_at=NOW()
-      WHERE whatsapp_number = \${phone}
-    \`;
+      VALUES (${phone}, ${customerName}, ${incomingText.slice(0, 500)})
+    `;
+    await sql`
+      UPDATE whatsapp_conversations SET handoff_active=TRUE, handoff_reason=${incomingText.slice(0, 500)}, updated_at=NOW()
+      WHERE whatsapp_number = ${phone}
+    `;
     reply = "I have flagged your conversation for the JOES TECHNOLOGIES team. A team member will follow up here. You can continue adding details while you wait.";
   } else if (quoteDecision) {
     const accepted = /^(accept|accept quote|accept quotation|i accept)$/i.test(command);
-    const quotes = await sql\`
-      UPDATE whatsapp_quotes SET status=\${accepted ? "accepted" : "rejected"},
+    const quotes = await sql`
+      UPDATE whatsapp_quotes SET status=${accepted ? "accepted" : "rejected"},
         responded_at=NOW(),updated_at=NOW()
       WHERE id=(
         SELECT id FROM whatsapp_quotes
-        WHERE whatsapp_number=\${phone} AND status='sent'
+        WHERE whatsapp_number=${phone} AND status='sent'
         ORDER BY sent_at DESC,id DESC LIMIT 1
       )
       RETURNING id,quote_number,enquiry_id
-    \`;
+    `;
     if (quotes.length) {
-      await sql\`UPDATE whatsapp_sales_enquiries SET status=\${accepted ? "won" : "lost"},updated_at=NOW() WHERE id=\${quotes[0].enquiry_id}\`;
-      await sql\`INSERT INTO whatsapp_bot_events(whatsapp_number,event_type,event_data) VALUES(\${phone},\${accepted ? "quotation_accepted" : "quotation_rejected"},\${JSON.stringify({ quote_id: quotes[0].id, quote_number: quotes[0].quote_number })}::jsonb)\`;
+      await sql`UPDATE whatsapp_sales_enquiries SET status=${accepted ? "won" : "lost"},updated_at=NOW() WHERE id=${quotes[0].enquiry_id}`;
+      await sql`INSERT INTO whatsapp_bot_events(whatsapp_number,event_type,event_data) VALUES(${phone},${accepted ? "quotation_accepted" : "quotation_rejected"},${JSON.stringify({ quote_id: quotes[0].id, quote_number: quotes[0].quote_number })}::jsonb)`;
       reply = accepted
         ? "Thank you. Your acceptance of quotation " + quotes[0].quote_number + " has been recorded. The JOES TECHNOLOGIES team will coordinate the project start and initial payment."
         : "Your response to quotation " + quotes[0].quote_number + " has been recorded. If you would like us to revise the scope, please tell us what should change.";
