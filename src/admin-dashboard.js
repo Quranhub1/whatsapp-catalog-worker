@@ -55,7 +55,8 @@ input,select,textarea{background:#0d1726;border:1px solid var(--line);color:var(
 <section class="panel"><h2>Sales analytics</h2><div class="row-actions"><label>Period <select id="analyticsDays"><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option></select></label><button id="loadAnalytics">Refresh analytics</button></div><div id="analyticsSummary" class="muted">Loading analytics…</div></section>
 <section class="panel"><h2>Projects and payments</h2><p class="muted">Projects can be created from won enquiries or accepted quotations.</p>
 <form id="projectForm">
-<label>Won enquiry / accepted quotation</label><select id="projectEnquiry" required><option value="">Select an eligible enquiry</option></select>
+<label>Won enquiry (when not linking an accepted quote)</label><select id="projectEnquiry"><option value="">Select an eligible enquiry</option></select>
+<label>Accepted quotation (optional)</label><select id="projectQuote"><option value="">No quotation linked</option></select>
 <label>Project name</label><input id="projectName" maxlength="180" placeholder="Website development and WhatsApp automation">
 <label>Agreed amount (UGX) <small class="muted">Used when no accepted quotation is linked.</small></label><input id="projectAmount" type="number" min="0" step="1" value="0">
 <label>Description / scope</label><textarea id="projectDescription" rows="2" maxlength="5000"></textarea>
@@ -103,7 +104,7 @@ await loadSalesModules(enquiries);
 }catch(err){$('appError').textContent=err.message;if(/unauthorized/i.test(err.message)){key='';showApp(false);$('loginError').textContent='The key was rejected. Enter the current admin key.'}}
 };
 
-var cachedEnquiries=[];
+var cachedEnquiries=[];var cachedQuotes=[];
 var money=function(value){return 'UGX '+Number(value||0).toLocaleString('en-UG',{maximumFractionDigits:2})};
 var loadSalesModules=async function(enquiries){
 cachedEnquiries=enquiries||[];
@@ -112,9 +113,10 @@ $('quoteEnquiry').innerHTML='<option value="">Select an enquiry</option>'+option
 var eligible=cachedEnquiries.filter(function(e){return e.status==='won'});
 $('projectEnquiry').innerHTML='<option value="">Select a won enquiry</option>'+eligible.map(function(e){return '<option value="'+esc(e.id)+'">'+esc('#'+e.id+' · '+(e.customer_name||'Customer')+' · '+(e.service_interest||'Project'))+'</option>'}).join('');
 await Promise.all([loadQuotes(),loadAnalytics(),loadProjects()]);
+var acceptedQuotes=cachedQuotes.filter(function(q){return q.status==='accepted'});$('projectQuote').innerHTML='<option value="">No quotation linked</option>'+acceptedQuotes.map(function(q){return '<option value="'+esc(q.id)+'">'+esc(q.quote_number+' · '+q.title+' · '+money(q.total_amount))+'</option>'}).join('');
 };
 var loadQuotes=async function(){
-var data=await api('/admin/quotes');var quotes=data.quotes||[];
+var data=await api('/admin/quotes');var quotes=data.quotes||[];cachedQuotes=quotes;
 $('quotesList').innerHTML=quotes.length?quotes.map(function(q){
 var actions='';
 if(q.status==='draft')actions='<button data-quote-approve="'+esc(q.id)+'">Approve</button>';
@@ -154,7 +156,7 @@ var loadConversation=async function(phone){activePhone=phone;$('chatTitle').text
 
 $('quoteForm').addEventListener('submit',async function(event){event.preventDefault();var lines=$('quoteItems').value.split(/\r?\n/).map(function(x){return x.trim()}).filter(Boolean);var items=[];for(var i=0;i<lines.length;i++){var parts=lines[i].split('|');if(parts.length!==3){feedback('Each quotation line must use: description | quantity | unit price.',true);return}items.push({description:parts[0].trim(),quantity:Number(parts[1]),unit_price:Number(parts[2])})}var body={enquiry_id:Number($('quoteEnquiry').value),title:$('quoteTitle').value,items:items,discount_amount:Number($('quoteDiscount').value||0),tax_rate:Number($('quoteTax').value||0),valid_until:$('quoteValid').value||null,terms:$('quoteTerms').value};var button=$('quoteForm').querySelector('button[type="submit"]');await perform(button,'Creating…','Draft quotation created.',async function(){await api('/admin/quotes',{method:'POST',body:JSON.stringify(body)});$('quoteForm').reset();$('quoteDiscount').value='0';$('quoteTax').value='0';$('quoteTerms').value='Third-party fees and recurring services are excluded unless expressly listed. Work begins after written approval and agreed initial payment.';await loadQuotes();await loadAnalytics()})});
 $('loadAnalytics').addEventListener('click',async function(){await perform($('loadAnalytics'),'Loading…','Analytics refreshed.',loadAnalytics)});
-$('projectForm').addEventListener('submit',async function(event){event.preventDefault();var body={enquiry_id:Number($('projectEnquiry').value),name:$('projectName').value,agreed_amount:Number($('projectAmount').value||0),description:$('projectDescription').value,start_date:$('projectStart').value||null,target_date:$('projectTarget').value||null};var button=$('projectForm').querySelector('button[type="submit"]');await perform(button,'Creating…','Project created.',async function(){await api('/admin/projects',{method:'POST',body:JSON.stringify(body)});$('projectForm').reset();$('projectAmount').value='0';await refresh()})});
+$('projectForm').addEventListener('submit',async function(event){event.preventDefault();var selectedQuote=Number($('projectQuote').value||0);var linkedQuote=selectedQuote?cachedQuotes.find(function(q){return Number(q.id)===selectedQuote}):null;var enquiryId=linkedQuote?Number(linkedQuote.enquiry_id):Number($('projectEnquiry').value);if(!enquiryId){feedback('Select a won enquiry or an accepted quotation.',true);return}var body={enquiry_id:enquiryId,quote_id:linkedQuote?selectedQuote:null,name:$('projectName').value,agreed_amount:Number($('projectAmount').value||0),description:$('projectDescription').value,start_date:$('projectStart').value||null,target_date:$('projectTarget').value||null};var button=$('projectForm').querySelector('button[type="submit"]');await perform(button,'Creating…','Project created.',async function(){await api('/admin/projects',{method:'POST',body:JSON.stringify(body)});$('projectForm').reset();$('projectAmount').value='0';await refresh()})});
 $('loginForm').addEventListener('submit',async function(event){event.preventDefault();key=$('adminKey').value.trim();$('loginError').textContent='Checking access…';try{await api('/admin/overview');$('adminKey').value='';$('loginError').textContent='';showApp(true);await refresh()}catch(err){key='';$('loginError').textContent=err.message}});
 $('refresh').addEventListener('click',async function(){await perform($('refresh'),'Refreshing…','Dashboard data refreshed.',refresh)});
 $('logout').addEventListener('click',function(){key='';activePhone='';$('messages').innerHTML='<span class="muted">Select a conversation to view messages.</span>';showApp(false)});
