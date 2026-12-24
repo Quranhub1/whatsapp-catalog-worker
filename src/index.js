@@ -739,8 +739,8 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
     "Pharmacy Management Systems",
     "Business Automation & Digital Solutions",
   ];
-  const selectedService = /^[1-5]$/.test(command) ? serviceNames[Number(command) - 1] : null;
-  const mentionedService = findServiceOption(incomingText);
+  const selectedService = state === "awaiting_enquiry" ? null : (/^[1-5]$/.test(command) ? serviceNames[Number(command) - 1] : null);
+  const mentionedService = state === "awaiting_enquiry" ? null : findServiceOption(incomingText);
   if (reply) {
     // Handover takes priority over automated responses.
   } else if (/https?:\/\/call\.whatsapp\.com\/video\//i.test(incomingText)) {
@@ -756,7 +756,7 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
     await saveConversation(sql, phone, customerName, "idle");
     reply = await generateAiReply(sql, incomingText, env, phone)
       || await getServiceResponse(sql, mentionedService);
-  } else if (/^\d+$/.test(command)) {
+  } else if (/^\d+$/.test(command) && state !== "awaiting_enquiry") {
     await saveConversation(sql, phone, customerName, "idle");
     reply = "Please choose a valid option from 1 to 5.\n\n" + buildMenu(customerName);
   } else if (["browse", "categories", "services", "software", "catalogue", "catalog"].includes(command)) {
