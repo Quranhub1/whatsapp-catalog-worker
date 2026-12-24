@@ -546,7 +546,7 @@ async function handleAdminRequest(request, env, sql) {
   const url = new URL(request.url);
   const staffAuthResponse = await handleStaffAuth(request, sql);
   if (staffAuthResponse) return staffAuthResponse;
-  const supplied = request.headers.get("authorization")?.replace(/^Bearer\\s+/i, "")
+  const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "")
     || request.headers.get("x-admin-api-key") || "";
   const masterAccess = constantTimeEqual(supplied, env.ADMIN_API_KEY);
   const staffSession = masterAccess ? null : await getStaffSession(request, sql);

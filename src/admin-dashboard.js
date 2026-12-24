@@ -28,7 +28,7 @@ input,select,textarea{background:#0d1726;border:1px solid var(--line);color:var(
 <body>
 <header><div class="brand">JOES TECHNOLOGIES<small>WHATSAPP SALES & CUSTOMER OPERATIONS</small></div><div class="toolbar"><span id="connection" class="muted">Not connected</span><button id="refresh" class="hidden">Refresh data</button><button id="logout" class="hidden">Lock dashboard</button></div></header>
 <main>
-<section id="login" class="login"><h1>Admin access</h1><p class="muted">Enter the Worker admin key. It stays in this page's memory and is not saved in browser storage.</p><form id="loginForm"><input id="adminKey" type="password" autocomplete="off" placeholder="Admin API key" required><button class="primary" type="submit">Connect securely</button></form><p id="loginError" class="error"></p></section>
+<section id="login" class="login"><h1>Admin access</h1><p class="muted">Enter the Worker admin key. It stays in this page's memory and is not saved in browser storage.</p><form id="loginForm"><input id="adminKey" type="password" autocomplete="off" placeholder="Admin API key" required><button class="primary" type="submit">Connect securely</button></form><form id="staffLoginForm"><h3>Staff sign-in</h3><input id="staffEmail" type="email" autocomplete="username" placeholder="Staff email"><input id="staffPassword" type="password" autocomplete="current-password" placeholder="Staff password"><button type="submit">Sign in as staff</button></form><p id="loginError" class="error"></p></section>
 <section id="app" class="hidden">
 <div class="toolbar"><div><h1 style="margin:0">Operations overview</h1><span class="muted">Live data from the WhatsApp Catalog database</span></div></div>
 <div class="stats"><div class="stat"><span>Total enquiries</span><strong id="totalEnquiries">—</strong></div><div class="stat"><span>New enquiries</span><strong id="newEnquiries">—</strong></div><div class="stat"><span>Open handoffs</span><strong id="openHandoffs">—</strong></div><div class="stat"><span>Conversations</span><strong id="totalConversations">—</strong></div></div>
@@ -64,6 +64,7 @@ input,select,textarea{background:#0d1726;border:1px solid var(--line);color:var(
 <div class="row-actions"><label>Start date <input id="projectStart" type="date"></label><label>Target date <input id="projectTarget" type="date"></label></div>
 <button class="primary" type="submit">Create project</button></form>
 <div id="projectsList" class="muted">Loading projects…</div></section>
+<section id="staffPanel" class="panel hidden"><h2>Staff accounts</h2><p class="muted">Create staff access with role-based write permissions. Passwords must be at least 12 characters.</p><form id="staffCreateForm"><div class="row-actions"><input id="newStaffName" placeholder="Full name" required><input id="newStaffEmail" type="email" placeholder="Email address" required><select id="newStaffRole"><option value="sales">Sales</option><option value="finance">Finance</option><option value="inventory">Inventory</option><option value="viewer">Read only</option><option value="admin">Administrator</option></select><input id="newStaffPassword" type="password" minlength="12" placeholder="Temporary password (12+ chars)" required></div><button class="primary" type="submit">Create staff account</button></form><div id="staffUsers" class="muted">Loading staff…</div></section>
 <section class="panel"><h2>Sales pipeline</h2><p class="muted">Update the pipeline stage and owner. Lost enquiries require a reason.</p><div id="opsPipeline" class="muted">Loading pipeline…</div></section>
 <section class="panel"><h2>Operations suite</h2><div class="stats"><div class="stat"><span>CRM customers</span><strong id="opsCustomers">—</strong></div><div class="stat"><span>Open invoices</span><strong id="opsInvoices">—</strong></div><div class="stat"><span>Outstanding</span><strong id="opsOutstanding">—</strong></div><div class="stat"><span>Low-stock items</span><strong id="opsLowStock">—</strong></div></div>
 <div class="layout"><div>
@@ -80,11 +81,11 @@ input,select,textarea{background:#0d1726;border:1px solid var(--line);color:var(
 <script>
 (function(){
 'use strict';
-var key='',activePhone='',cachedEnquiries=[],cachedConversations=[],cachedAnalytics=null;
+var key='',currentRole='',isStaffSession=false,activePhone='',cachedEnquiries=[],cachedConversations=[],cachedAnalytics=null;
 var $=function(id){return document.getElementById(id)};
 var esc=function(value){return String(value==null?'':value).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})};
 var api=async function(path,options){options=options||{};options.headers=Object.assign({},options.headers||{}, {'x-admin-api-key':key});if(options.body)options.headers['content-type']='application/json';var response=await fetch(path,options);var data=await response.json().catch(function(){return {error:'Invalid server response'}});if(!response.ok)throw new Error(data.error||('HTTP '+response.status));return data};
-var showApp=function(connected){$('login').classList.toggle('hidden',connected);$('app').classList.toggle('hidden',!connected);$('refresh').classList.toggle('hidden',!connected);$('logout').classList.toggle('hidden',!connected);$('connection').textContent=connected?'Connected securely':'Not connected'};
+var showApp=function(connected){$('login').classList.toggle('hidden',connected);$('app').classList.toggle('hidden',!connected);$('refresh').classList.toggle('hidden',!connected);$('logout').classList.toggle('hidden',!connected);$('staffPanel').classList.toggle('hidden',!connected||currentRole!=='owner');$('connection').textContent=connected?'Connected securely · '+currentRole:'Not connected'};
 var statusOptions=['new','contacted','negotiating','won','lost'];
 var feedback=function(message,isError){$('actionFeedback').textContent=message||'';$('actionFeedback').style.color=isError?'#ff9696':'#80e2b6'};
 var perform=async function(button,busyText,successText,action){if(button.disabled)return;var original=button.textContent;button.disabled=true;button.textContent=busyText;feedback('Working…');try{await action();feedback(successText);return true}catch(err){feedback(err.message||'The action failed.',true);return false}finally{button.disabled=false;button.textContent=original}};
@@ -114,6 +115,124 @@ cachedConversations=conversations;
 renderConversations();
 if(activePhone)await loadConversation(activePhone);
 await loadSalesModules(enquiries);
+export default String.raw`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101827">
+<title>JOES TECHNOLOGIES | Admin</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1220;--panel:#121d2e;--panel2:#18263a;--line:#29384d;--text:#edf3fb;--muted:#9aabc0;--accent:#42c99a;--blue:#79aefc;--danger:#ff7777}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 Inter,Segoe UI,Arial,sans-serif}
+header{padding:22px max(20px,calc((100vw - 1400px)/2));border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:16px;background:#101a2a}
+.brand{font-weight:800;letter-spacing:.08em}.brand small{display:block;color:var(--muted);font-size:11px;font-weight:500;letter-spacing:.14em}
+main{max-width:1400px;margin:26px auto;padding:0 20px}.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+button,input,select,textarea{font:inherit}button{border:1px solid var(--line);background:var(--panel2);color:var(--text);padding:9px 13px;border-radius:8px;cursor:pointer}button.primary{background:var(--accent);border-color:var(--accent);color:#06251b;font-weight:700}button.danger{border-color:#74444a;color:#ffaaaa}button:disabled{opacity:.5;cursor:not-allowed}
+input,select,textarea{background:#0d1726;border:1px solid var(--line);color:var(--text);padding:10px;border-radius:8px;min-width:0}input:focus,select:focus,textarea:focus{outline:2px solid #477fba}
+.login{max-width:480px;margin:9vh auto;background:var(--panel);border:1px solid var(--line);padding:26px;border-radius:14px}.login input{width:100%;margin:12px 0}
+.muted{color:var(--muted)}.error{color:#ff9696;min-height:22px}.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin:22px 0}
+.stat,.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}.stat strong{display:block;font-size:28px;margin-top:5px}.stat span{color:var(--muted)}
+.layout{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(320px,1fr);gap:16px}.panel{margin-bottom:16px;min-width:0}.panel h2{font-size:16px;margin:0 0 14px}.table-wrap{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{text-align:left;padding:10px 9px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}td small{display:block;color:var(--muted);white-space:normal;max-width:330px}
+.status{font-size:11px;padding:3px 8px;border-radius:20px;background:#26384e;color:#c8d8ea}.status.new{color:#ffd58c}.status.won{color:#80e2b6}.status.lost{color:#ff9c9c}
+.row-actions{display:flex;gap:6px;align-items:center}.row-actions select{padding:6px;font-size:12px}.conversation-list{max-height:260px;overflow:auto}.conversation{display:block;width:100%;text-align:left;margin:5px 0}.conversation.active{border-color:var(--accent);background:#18352f}
+.messages{height:300px;overflow:auto;display:flex;flex-direction:column;gap:9px;padding:8px;background:#0d1726;border-radius:8px}.bubble{max-width:88%;padding:9px 11px;border-radius:10px;background:#26364c;white-space:pre-wrap;overflow-wrap:anywhere}.bubble.out{align-self:flex-end;background:#174b3d}.bubble small{display:block;color:#b4c5d6;font-size:10px;margin-top:4px}
+.reply{display:flex;gap:8px;margin-top:10px}.reply textarea{flex:1;resize:vertical;min-height:44px}.handoff{padding:10px 0;border-bottom:1px solid var(--line)}.progress{height:8px;background:#26364c;border-radius:10px;overflow:hidden}.progress span{display:block;height:100%;background:var(--accent)}.field-note{width:100%;min-width:160px;min-height:54px}.status.overdue{color:#ff9c9c;background:#482b32}.hidden{display:none!important}
+@media print{body{background:#fff!important;color:#111!important}header,main>section:not(.printable),button,.toolbar,.error{display:none!important}.printable{display:block!important;background:#fff!important;color:#111!important;border:0!important}.panel{background:#fff!important;color:#111!important;border:0!important}.muted,small{color:#444!important}}
+@media(max-width:850px){.layout{grid-template-columns:1fr}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:480px){header{align-items:flex-start;flex-direction:column}.stats{gap:8px}.stat{padding:12px}.stat strong{font-size:23px}.reply{flex-direction:column}}
+</style>
+</head>
+<body>
+<header><div class="brand">JOES TECHNOLOGIES<small>WHATSAPP SALES & CUSTOMER OPERATIONS</small></div><div class="toolbar"><span id="connection" class="muted">Not connected</span><button id="refresh" class="hidden">Refresh data</button><button id="logout" class="hidden">Lock dashboard</button></div></header>
+<main>
+<section id="login" class="login"><h1>Admin access</h1><p class="muted">Enter the Worker admin key. It stays in this page's memory and is not saved in browser storage.</p><form id="loginForm"><input id="adminKey" type="password" autocomplete="off" placeholder="Admin API key" required><button class="primary" type="submit">Connect securely</button></form><form id="staffLoginForm"><h3>Staff sign-in</h3><input id="staffEmail" type="email" autocomplete="username" placeholder="Staff email"><input id="staffPassword" type="password" autocomplete="current-password" placeholder="Staff password"><button type="submit">Sign in as staff</button></form><p id="loginError" class="error"></p></section>
+<section id="app" class="hidden">
+<div class="toolbar"><div><h1 style="margin:0">Operations overview</h1><span class="muted">Live data from the WhatsApp Catalog database</span></div></div>
+<div class="stats"><div class="stat"><span>Total enquiries</span><strong id="totalEnquiries">—</strong></div><div class="stat"><span>New enquiries</span><strong id="newEnquiries">—</strong></div><div class="stat"><span>Open handoffs</span><strong id="openHandoffs">—</strong></div><div class="stat"><span>Conversations</span><strong id="totalConversations">—</strong></div></div>
+<div class="layout">
+<div>
+<section class="panel"><h2>Follow-up reminders <span class="muted" style="font-size:11px">24 hours · 3 days · 7 days</span></h2><div id="followUpsList" class="muted">Loading…</div></section>
+<section class="panel"><h2>Sales enquiries</h2><div class="row-actions"><input id="enquirySearch" type="search" placeholder="Search customer, number or service…" aria-label="Search enquiries"><select id="enquiryStatusFilter" aria-label="Filter enquiries by status"><option value="">All statuses</option><option>new</option><option>contacted</option><option>negotiating</option><option>won</option><option>lost</option></select><button id="exportEnquiries">Export CSV</button></div><div class="table-wrap"><table><thead><tr><th>Customer</th><th>Service & requirements</th><th>Budget</th><th>Status</th><th>Owner & internal notes</th></tr></thead><tbody id="enquiriesBody"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody></table></div></section>
+<section class="panel"><h2>Customer conversations</h2><input id="conversationSearch" type="search" placeholder="Search name, number or message…" aria-label="Search conversations"><div id="conversationList" class="conversation-list muted">Loading…</div></section>
+</div>
+<div>
+<section class="panel"><h2>Human handoffs</h2><div id="handoffsList" class="muted">Loading…</div></section>
+<section class="panel"><h2 id="chatTitle">Conversation details</h2><div class="row-actions"><label>Assigned to <input id="conversationAssignee" maxlength="100" placeholder="Staff name"></label><button id="saveConversationAssignee" type="button">Save assignment</button></div><div id="messages" class="messages"><span class="muted">Select a conversation to view messages.</span></div><form id="replyForm" class="reply"><textarea id="replyText" maxlength="4096" placeholder="Write a WhatsApp reply…" required></textarea><button class="primary" type="submit">Send reply</button></form><p id="chatError" class="error"></p></section>
+</div>
+</div>
+
+<section class="panel"><h2>Quotation builder</h2><p class="muted">Create a draft from a saved enquiry. Enter one line per item: description | quantity | unit price (UGX). Approve a draft before sending it to the customer.</p>
+<form id="quoteForm">
+<label>Customer enquiry</label><select id="quoteEnquiry" required><option value="">Select an enquiry</option></select>
+<label>Quotation title</label><input id="quoteTitle" maxlength="180" placeholder="Website and WhatsApp automation project">
+<label>Line items</label><textarea id="quoteItems" rows="5" required placeholder="Website design and development | 1 | 1500000&#10;WhatsApp automation setup | 1 | 800000"></textarea>
+<div class="row-actions"><label>Discount (UGX) <input id="quoteDiscount" type="number" min="0" step="1" value="0"></label><label>Tax (%) <input id="quoteTax" type="number" min="0" max="30" step="0.01" value="0"></label><label>Valid until <input id="quoteValid" type="date"></label></div>
+<label>Terms and conditions</label><textarea id="quoteTerms" rows="2" maxlength="3000">Third-party fees and recurring services are excluded unless expressly listed. Work begins after written approval and agreed initial payment.</textarea>
+<button class="primary" type="submit">Create draft quotation</button></form>
+<div id="quotesList" class="muted">Loading quotations…</div></section>
+<section class="panel"><h2>Sales analytics</h2><div class="row-actions"><label>Period <select id="analyticsDays"><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option></select></label><button id="loadAnalytics">Refresh analytics</button><button id="exportAnalytics">Export analytics CSV</button></div><div id="analyticsSummary" class="muted">Loading analytics…</div></section>
+<section class="panel"><h2>Projects and payments</h2><p class="muted">Projects can be created from won enquiries or accepted quotations.</p>
+<form id="projectForm">
+<label>Won enquiry (when not linking an accepted quote)</label><select id="projectEnquiry"><option value="">Select an eligible enquiry</option></select>
+<label>Accepted quotation (optional)</label><select id="projectQuote"><option value="">No quotation linked</option></select>
+<label>Project name</label><input id="projectName" maxlength="180" placeholder="Website development and WhatsApp automation">
+<label>Agreed amount (UGX) <small class="muted">Used when no accepted quotation is linked.</small></label><input id="projectAmount" type="number" min="0" step="1" value="0">
+<label>Description / scope</label><textarea id="projectDescription" rows="2" maxlength="5000"></textarea>
+<div class="row-actions"><label>Start date <input id="projectStart" type="date"></label><label>Target date <input id="projectTarget" type="date"></label></div>
+<button class="primary" type="submit">Create project</button></form>
+<div id="projectsList" class="muted">Loading projects…</div></section>
+<section id="staffPanel" class="panel hidden"><h2>Staff accounts</h2><p class="muted">Create staff access with role-based write permissions. Passwords must be at least 12 characters.</p><form id="staffCreateForm"><div class="row-actions"><input id="newStaffName" placeholder="Full name" required><input id="newStaffEmail" type="email" placeholder="Email address" required><select id="newStaffRole"><option value="sales">Sales</option><option value="finance">Finance</option><option value="inventory">Inventory</option><option value="viewer">Read only</option><option value="admin">Administrator</option></select><input id="newStaffPassword" type="password" minlength="12" placeholder="Temporary password (12+ chars)" required></div><button class="primary" type="submit">Create staff account</button></form><div id="staffUsers" class="muted">Loading staff…</div></section>
+<section class="panel"><h2>Sales pipeline</h2><p class="muted">Update the pipeline stage and owner. Lost enquiries require a reason.</p><div id="opsPipeline" class="muted">Loading pipeline…</div></section>
+<section class="panel"><h2>Operations suite</h2><div class="stats"><div class="stat"><span>CRM customers</span><strong id="opsCustomers">—</strong></div><div class="stat"><span>Open invoices</span><strong id="opsInvoices">—</strong></div><div class="stat"><span>Outstanding</span><strong id="opsOutstanding">—</strong></div><div class="stat"><span>Low-stock items</span><strong id="opsLowStock">—</strong></div></div>
+<div class="layout"><div>
+<h3>Customer CRM</h3><div id="opsCustomerList" class="muted">Loading customers…</div>
+<h3>Invoices</h3><form id="opsInvoiceForm"><input id="opsInvoicePhone" placeholder="Customer WhatsApp number" required><input id="opsInvoiceTitle" placeholder="Invoice title" required><textarea id="opsInvoiceItems" rows="3" placeholder="Description | quantity | unit price (one per line)" required></textarea><button class="primary" type="submit">Create invoice</button></form><div id="opsInvoiceList" class="muted">Loading invoices…</div>
+</div><div>
+<h3>Inventory</h3><form id="opsStockForm"><input id="opsStockName" placeholder="Item name" required><input id="opsStockSku" placeholder="SKU (optional)"><div class="row-actions"><input id="opsStockQty" type="number" min="0" step="0.001" placeholder="Opening quantity" required><input id="opsStockReorder" type="number" min="0" step="0.001" placeholder="Reorder level"></div><button class="primary" type="submit">Add stock item</button></form><div id="opsStockList" class="muted">Loading inventory…</div>
+<h3>Admin notifications</h3><div id="opsNotifications" class="muted">Loading notifications…</div>
+<h3>Follow-up automation</h3><p id="opsAutomationStatus" class="muted">Checking settings…</p>
+</div></div></section>
+<p id="appError" class="error" role="alert"></p><p id="actionFeedback" class="muted" role="status" aria-live="polite"></p>
+</section>
+</main>
+<script>
+(function(){
+'use strict';
+var key='',currentRole='',isStaffSession=false,activePhone='',cachedEnquiries=[],cachedConversations=[],cachedAnalytics=null;
+var $=function(id){return document.getElementById(id)};
+var esc=function(value){return String(value==null?'':value).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})};
+var api=async function(path,options){options=options||{};options.headers=Object.assign({},options.headers||{}, {'x-admin-api-key':key});if(options.body)options.headers['content-type']='application/json';var response=await fetch(path,options);var data=await response.json().catch(function(){return {error:'Invalid server response'}});if(!response.ok)throw new Error(data.error||('HTTP '+response.status));return data};
+var showApp=function(connected){$('login').classList.toggle('hidden',connected);$('app').classList.toggle('hidden',!connected);$('refresh').classList.toggle('hidden',!connected);$('logout').classList.toggle('hidden',!connected);$('staffPanel').classList.toggle('hidden',!connected||currentRole!=='owner');$('connection').textContent=connected?'Connected securely · '+currentRole:'Not connected'};
+var statusOptions=['new','contacted','negotiating','won','lost'];
+var feedback=function(message,isError){$('actionFeedback').textContent=message||'';$('actionFeedback').style.color=isError?'#ff9696':'#80e2b6'};
+var perform=async function(button,busyText,successText,action){if(button.disabled)return;var original=button.textContent;button.disabled=true;button.textContent=busyText;feedback('Working…');try{await action();feedback(successText);return true}catch(err){feedback(err.message||'The action failed.',true);return false}finally{button.disabled=false;button.textContent=original}};
+var refresh=async function(){
+$('appError').textContent='';
+try{
+var results=await Promise.all([api('/admin/overview'),api('/admin/enquiries'),api('/admin/handoffs'),api('/admin/conversations')]);
+var overview=results[0],enquiries=results[1].enquiries||[],handoffs=results[2].handoffs||[],conversations=results[3].conversations||[];
+$('totalEnquiries').textContent=enquiries.length;
+$('newEnquiries').textContent=enquiries.filter(function(x){return x.status==='new'}).length;
+$('openHandoffs').textContent=handoffs.length;
+$('totalConversations').textContent=overview.conversations||conversations.length;
+cachedEnquiries=enquiries;
+renderEnquiries();
+$('handoffsList').innerHTML=handoffs.length?handoffs.map(function(h){var claim=h.status==='open'?'<button data-claim="'+esc(h.whatsapp_number)+'">Claim</button>':'<span class="status">Claimed by '+esc(h.claimed_by||'Admin')+'</span>';return '<div class="handoff"><strong>'+esc(h.customer_name||'Customer')+'</strong><small class="muted">'+esc(h.whatsapp_number)+' · '+esc(h.status)+'</small><p>'+esc(h.reason||'Human assistance requested')+'</p><div class="row-actions">'+claim+'<button data-openchat="'+esc(h.whatsapp_number)+'">Open chat</button><button data-resolve="'+esc(h.whatsapp_number)+'">Resolve</button></div></div>'}).join(''):'No open handoffs.';
+$('handoffsList').querySelectorAll('button[data-claim]').forEach(function(button){button.addEventListener('click',async function(){await perform(button,'Claiming…','Handoff claimed.',async function(){await api('/admin/handoff/claim',{method:'POST',body:JSON.stringify({phone:button.dataset.claim,agent:'Admin'})});await refresh()})})});
+$('handoffsList').querySelectorAll('button[data-openchat]').forEach(function(button){button.addEventListener('click',function(){loadConversation(button.dataset.openchat)})});
+$('handoffsList').querySelectorAll('button[data-resolve]').forEach(function(button){button.addEventListener('click',async function(){if(!confirm('Resolve this handoff and resume automated replies for this customer?'))return;await perform(button,'Resolving…','Handoff resolved.',async function(){await api('/admin/handoff/resolve',{method:'POST',body:JSON.stringify({phone:button.dataset.resolve})});await refresh()})})});
+var followUps=await api('/admin/follow-ups');
+var due=followUps.follow_ups||[];
+$('followUpsList').innerHTML=due.length?due.map(function(f){var when=new Date(f.next_follow_up_at);var overdue=when.getTime()<Date.now();return '<div class="handoff"><strong>'+esc(f.customer_name||'Customer')+'</strong><small class="muted">'+esc(f.whatsapp_number)+' · '+esc(f.reminder_stage)+' follow-up · <span class="status '+(overdue?'overdue':'')+'">'+(overdue?'OVERDUE':'Due '+esc(when.toLocaleString()))+'</span></small><p>'+esc(f.service_interest||'Enquiry')+' · '+esc(f.budget_range||'Budget not supplied')+' · '+esc(f.follow_up_count)+' completed</p><div class="row-actions"><button data-followchat="'+esc(f.whatsapp_number)+'">Open chat</button><button data-followcomplete="'+esc(f.id)+'">Mark followed up</button><button data-followreschedule="'+esc(f.id)+'">Reschedule</button><button data-followhistory="'+esc(f.id)+'">History</button></div><div data-history="'+esc(f.id)+'" class="muted"></div></div>'}).join(''):'No follow-ups are currently scheduled.';
+$('followUpsList').querySelectorAll('button[data-followchat]').forEach(function(button){button.addEventListener('click',function(){loadConversation(button.dataset.followchat)})});
+$('followUpsList').querySelectorAll('button[data-followcomplete]').forEach(function(button){button.addEventListener('click',async function(){await perform(button,'Saving…','Follow-up recorded and next reminder scheduled.',async function(){await api('/admin/follow-ups/complete',{method:'POST',body:JSON.stringify({id:Number(button.dataset.followcomplete)})});await refresh()})})});
+$('followUpsList').querySelectorAll('button[data-followreschedule]').forEach(function(button){button.addEventListener('click',async function(){var raw=prompt('New reminder date and time (YYYY-MM-DDTHH:MM), local time:');if(!raw)return;var date=new Date(raw);if(!Number.isFinite(date.getTime())){feedback('Enter a valid date and time.',true);return}await perform(button,'Saving…','Reminder rescheduled.',async function(){await api('/admin/follow-ups/reschedule',{method:'POST',body:JSON.stringify({id:Number(button.dataset.followreschedule),scheduled_for:date.toISOString()})});await refresh()})})});
+$('followUpsList').querySelectorAll('button[data-followhistory]').forEach(function(button){button.addEventListener('click',async function(){var target=$('followUpsList').querySelector('[data-history="'+button.dataset.followhistory+'"]');try{var data=await api('/admin/follow-ups/history?enquiry_id='+button.dataset.followhistory);target.textContent=(data.history||[]).map(function(h){return h.action+' · '+new Date(h.created_at).toLocaleString()+(h.scheduled_for?' · scheduled '+new Date(h.scheduled_for).toLocaleString():'')}).join(' | ')||'No follow-up history.'}catch(err){target.textContent=err.message}})});
+cachedConversations=conversations;
+renderConversations();
+if(activePhone)await loadConversation(activePhone);
+await loadSalesModules(enquiries);
+await loadStaffUsers();
 await loadOperations();
 }catch(err){$('appError').textContent=err.message;if(/unauthorized/i.test(err.message)){key='';showApp(false);$('loginError').textContent='The key was rejected. Enter the current admin key.'}}
 };
@@ -193,6 +312,8 @@ $('loadAnalytics').addEventListener('click',async function(){await perform($('lo
 $('enquirySearch').addEventListener('input',renderEnquiries);$('enquiryStatusFilter').addEventListener('change',renderEnquiries);$('conversationSearch').addEventListener('input',renderConversations);
 $('exportEnquiries').addEventListener('click',function(){downloadCsv('joes-technologies-enquiries.csv',[['ID','Customer','WhatsApp','Service','Organisation','Requirements','Budget','Timeline','Status','Assigned to','Internal notes','Created'],...cachedEnquiries.map(function(e){return [e.id,e.customer_name,e.whatsapp_number,e.service_interest,e.organisation_size,e.required_features,e.budget_range,e.target_timeline,e.status,e.assigned_to,e.internal_notes,e.created_at]})])});
 $('exportAnalytics').addEventListener('click',function(){if(!cachedAnalytics){feedback('Refresh analytics before exporting.',true);return}var d=cachedAnalytics;downloadCsv('joes-technologies-analytics.csv',[['Metric','Value'],['Period days',d.days],['Enquiry win rate',d.conversion?.enquiry_win_rate+'%'],['Quotation acceptance rate',d.conversion?.quotation_acceptance_rate+'%'],['Confirmed payments',d.payments],['Follow-ups recorded',d.followups?.followed_up],['Overdue follow-ups',d.followups?.overdue],['Monthly collections',''],...(d.revenue_trend||[]).map(function(x){return [x.month,x.collected]}),['Service demand',''],...(d.services||[]).map(function(x){return [x.service,x.count]})])});
+var loadStaffUsers=async function(){if(currentRole!=='owner')return;try{var result=await api('/admin/staff/users'),users=result.users||[];$('staffUsers').innerHTML=users.length?users.map(function(u){return '<div class="handoff"><strong>'+esc(u.full_name)+'</strong><small class="muted">'+esc(u.email)+' · '+esc(u.role)+' · '+(u.is_active?'Active':'Disabled')+'</small>'+(u.is_active?'<button data-disable-staff="'+esc(u.id)+'">Disable account</button>':'')+'</div>'}).join(''):'No staff accounts created.';$('staffUsers').querySelectorAll('[data-disable-staff]').forEach(function(b){b.addEventListener('click',async function(){if(!confirm('Disable this staff account and revoke its sessions?'))return;await perform(b,'Disabling…','Staff account disabled.',async function(){await api('/admin/staff/users/'+b.dataset.disableStaff+'/disable',{method:'POST',body:'{}'});await loadStaffUsers()})})})}catch(error){$('staffUsers').textContent=error.message}};
+$('staffCreateForm').addEventListener('submit',async function(event){event.preventDefault();var b=$('staffCreateForm').querySelector('button');await perform(b,'Creating…','Staff account created.',async function(){await api('/admin/staff/users',{method:'POST',body:JSON.stringify({full_name:$('newStaffName').value,email:$('newStaffEmail').value,role:$('newStaffRole').value,password:$('newStaffPassword').value})});$('staffCreateForm').reset();await loadStaffUsers()})});
 var loadOperations=async function(){
 try{
 var results=await Promise.all([api('/admin/operations/summary'),api('/admin/customers'),api('/admin/invoices'),api('/admin/inventory/items'),api('/admin/notifications'),api('/admin/automation/settings'),api('/admin/pipeline')]);
@@ -214,9 +335,10 @@ $('opsInvoiceForm').addEventListener('submit',async function(event){event.preven
 $('opsStockForm').addEventListener('submit',async function(event){event.preventDefault();var b=$('opsStockForm').querySelector('button');await perform(b,'Saving…','Inventory item added.',async function(){await api('/admin/inventory/items',{method:'POST',body:JSON.stringify({item_name:$('opsStockName').value,sku:$('opsStockSku').value,quantity:Number($('opsStockQty').value),reorder_level:Number($('opsStockReorder').value||0)})});$('opsStockForm').reset();await loadOperations()})});
 $('saveConversationAssignee').addEventListener('click',async function(){if(!activePhone){feedback('Select a conversation first.',true);return}await perform($('saveConversationAssignee'),'Saving…','Conversation assignment saved.',async function(){await api('/admin/conversations/assign',{method:'POST',body:JSON.stringify({phone:activePhone,assigned_to:$('conversationAssignee').value})});await refresh()})});
 $('projectForm').addEventListener('submit',async function(event){event.preventDefault();var selectedQuote=Number($('projectQuote').value||0);var linkedQuote=selectedQuote?cachedQuotes.find(function(q){return Number(q.id)===selectedQuote}):null;var enquiryId=linkedQuote?Number(linkedQuote.enquiry_id):Number($('projectEnquiry').value);if(!enquiryId){feedback('Select a won enquiry or an accepted quotation.',true);return}var body={enquiry_id:enquiryId,quote_id:linkedQuote?selectedQuote:null,name:$('projectName').value,agreed_amount:Number($('projectAmount').value||0),description:$('projectDescription').value,start_date:$('projectStart').value||null,target_date:$('projectTarget').value||null};var button=$('projectForm').querySelector('button[type="submit"]');await perform(button,'Creating…','Project created.',async function(){await api('/admin/projects',{method:'POST',body:JSON.stringify(body)});$('projectForm').reset();$('projectAmount').value='0';await refresh()})});
-$('loginForm').addEventListener('submit',async function(event){event.preventDefault();key=$('adminKey').value.trim();$('loginError').textContent='Checking access…';try{await api('/admin/overview');$('adminKey').value='';$('loginError').textContent='';showApp(true);await refresh()}catch(err){key='';$('loginError').textContent=err.message}});
+$('loginForm').addEventListener('submit',async function(event){event.preventDefault();key=$('adminKey').value.trim();currentRole='owner';isStaffSession=false;$('loginError').textContent='Checking access…';try{await api('/admin/overview');$('adminKey').value='';$('loginError').textContent='';showApp(true);await refresh()}catch(err){key='';currentRole='';$('loginError').textContent=err.message}});
+$('staffLoginForm').addEventListener('submit',async function(event){event.preventDefault();key='';$('loginError').textContent='Signing in…';try{var result=await api('/admin/staff/login',{method:'POST',body:JSON.stringify({email:$('staffEmail').value,password:$('staffPassword').value})});currentRole=result.user.role;isStaffSession=true;$('staffPassword').value='';$('loginError').textContent='';showApp(true);await refresh()}catch(err){currentRole='';isStaffSession=false;$('loginError').textContent=err.message}});
 $('refresh').addEventListener('click',async function(){await perform($('refresh'),'Refreshing…','Dashboard data refreshed.',refresh)});
-$('logout').addEventListener('click',function(){key='';activePhone='';$('messages').innerHTML='<span class="muted">Select a conversation to view messages.</span>';showApp(false)});
+$('logout').addEventListener('click',async function(){if(isStaffSession){try{await api('/admin/staff/logout',{method:'POST',body:'{}'})}catch(err){}}key='';currentRole='';isStaffSession=false;activePhone='';$('messages').innerHTML='<span class="muted">Select a conversation to view messages.</span>';showApp(false)});
 $('replyForm').addEventListener('submit',async function(event){event.preventDefault();if(!activePhone){$('chatError').textContent='Select a conversation first.';return}var message=$('replyText').value.trim();if(!message)return;var sendButton=$('replyForm').querySelector('button[type="submit"]');await perform(sendButton,'Sending…','WhatsApp reply sent.',async function(){await api('/admin/reply',{method:'POST',body:JSON.stringify({phone:activePhone,message:message})});$('replyText').value='';await loadConversation(activePhone)})});
 })();
 </script>
