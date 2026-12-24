@@ -33,6 +33,12 @@ export async function handleOperationsRequest(request, sql) {
     return json({ customers: customers[0], invoices: invoices[0], inventory: inventory[0], notifications: notifications[0], pipeline: pipeline });
   }
 
+  if (method === "GET" && path === "/admin/pipeline") {
+    const rows = await sql`SELECT id,customer_name,whatsapp_number,service_interest,stage,lost_reason,assigned_to,updated_at
+      FROM whatsapp_sales_enquiries ORDER BY updated_at DESC NULLS LAST,created_at DESC LIMIT 200`;
+    return json({ enquiries: rows });
+  }
+
   if (method === "GET" && path === "/admin/customers") {
     const q = "%" + clean(url.searchParams.get("q"), 100) + "%";
     const rows = await sql`SELECT c.*, (SELECT COUNT(*)::int FROM whatsapp_sales_enquiries e WHERE e.whatsapp_number=c.whatsapp_number) AS enquiries,

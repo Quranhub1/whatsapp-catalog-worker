@@ -110,3 +110,17 @@ CREATE TABLE IF NOT EXISTS whatsapp_operations_audit (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS whatsapp_operations_audit_created_idx ON whatsapp_operations_audit(created_at DESC);
+
+
+-- Idempotency ledger for scheduled dashboard reminders. This scheduler never sends WhatsApp messages.
+CREATE TABLE IF NOT EXISTS whatsapp_followup_alerts (
+  id BIGSERIAL PRIMARY KEY,
+  enquiry_id BIGINT NOT NULL REFERENCES whatsapp_sales_enquiries(id) ON DELETE CASCADE,
+  scheduled_for TIMESTAMPTZ NOT NULL,
+  follow_up_count INTEGER NOT NULL DEFAULT 0,
+  reminder_stage VARCHAR(30) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE(enquiry_id, scheduled_for, follow_up_count)
+);
+CREATE INDEX IF NOT EXISTS whatsapp_followup_alerts_created_idx
+  ON whatsapp_followup_alerts(created_at DESC);
