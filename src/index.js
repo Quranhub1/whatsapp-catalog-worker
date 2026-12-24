@@ -589,7 +589,7 @@ async function handleAdminRequest(request, env, sql) {
       sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_sales_enquiries WHERE created_at >= NOW() - (${days}::text || ' days')::interval GROUP BY status`,
       sql`SELECT status, COUNT(*)::int AS count, COALESCE(SUM(total_amount),0)::numeric AS value FROM whatsapp_quotes WHERE created_at >= NOW() - (${days}::text || ' days')::interval GROUP BY status`,
       sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_projects WHERE created_at >= NOW() - (${days}::text || ' days')::interval GROUP BY status`,
-      sql`SELECT COALESCE(SUM(amount),0)::numeric AS collected FROM whatsapp_project_payments WHERE status='confirmed' AND payment_date >= CURRENT_DATE - ${days}`,
+      sql`SELECT COALESCE(SUM(amount),0)::numeric AS collected FROM whatsapp_project_payments WHERE status='confirmed' AND payment_date >= (CURRENT_DATE - (${days}::int))`,
       sql`SELECT COALESCE(service_interest,'Unspecified') AS service, COUNT(*)::int AS count FROM whatsapp_sales_enquiries WHERE created_at >= NOW() - (${days}::text || ' days')::interval GROUP BY service_interest ORDER BY count DESC LIMIT 10`,
       sql`SELECT COUNT(*) FILTER (WHERE last_follow_up_at IS NOT NULL)::int AS followed_up, COUNT(*) FILTER (WHERE next_follow_up_at < NOW() AND status IN ('new','contacted','negotiating'))::int AS overdue FROM whatsapp_sales_enquiries WHERE created_at >= NOW() - (${days}::text || ' days')::interval`,
     ]);
