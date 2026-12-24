@@ -289,7 +289,9 @@ export async function handleOperationsRequest(request, sql) {
     const b = await readBody(request); if (!b || typeof b !== "object") return json({ error:"Invalid JSON." },400);
     const allowed = ["schedule_enabled","template_name","template_language","quiet_hours_start","quiet_hours_end","timezone"];
     for (const key of allowed) if (Object.hasOwn(b,key)) {
-      const value = String(b[key]).slice(0,100);
+      if (key === "schedule_enabled" && typeof b[key] !== "boolean" && !["true","false"].includes(String(b[key]).toLowerCase()))
+        return json({ error:"schedule_enabled must be true or false." },400);
+      const value = key === "schedule_enabled" ? (b[key] === true || String(b[key]).toLowerCase() === "true" ? "true" : "false") : String(b[key]).slice(0,100);
       await sql`INSERT INTO whatsapp_automation_settings(setting_key,setting_value) VALUES(${key},${value})
         ON CONFLICT(setting_key) DO UPDATE SET setting_value=EXCLUDED.setting_value,updated_at=NOW()`;
     }
