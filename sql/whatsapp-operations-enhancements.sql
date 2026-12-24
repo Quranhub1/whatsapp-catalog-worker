@@ -30,6 +30,10 @@ CREATE INDEX IF NOT EXISTS whatsapp_conversations_assigned_idx
 ALTER TABLE whatsapp_sales_enquiries
   ADD COLUMN IF NOT EXISTS status_changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
+UPDATE whatsapp_sales_enquiries
+SET status_changed_at = created_at
+WHERE status_changed_at > created_at;
+
 ALTER TABLE whatsapp_messages
   ADD COLUMN IF NOT EXISTS message_status VARCHAR(20) NOT NULL DEFAULT 'received'
   CHECK (message_status IN ('received','sent','delivered','read','failed'));
@@ -46,3 +50,13 @@ CREATE TABLE IF NOT EXISTS whatsapp_quote_status_history (
 
 CREATE INDEX IF NOT EXISTS whatsapp_quote_status_history_idx
   ON whatsapp_quote_status_history (quote_id, created_at DESC);
+
+INSERT INTO whatsapp_quote_status_history(quote_id,from_status,to_status,changed_by,note)
+SELECT q.id,NULL,q.status,'migration','Initial status imported during operations enhancement'
+FROM whatsapp_quotes q
+WHERE NOT EXISTS (
+  SELECT 1 FROM whatsapp_quote_status_history h WHERE h.quote_id=q.id
+);
+
+UPDATE whatsapp_messages
+SET message_status = CASE WHEN direction='outgoing' THEN 'sent' ELSE 'received' END;
