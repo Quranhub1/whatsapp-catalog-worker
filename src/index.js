@@ -523,7 +523,7 @@ async function handleAdminRequest(request, env, sql) {
     if (url.pathname === "/admin/reply") {
       const phone = typeof input.phone === "string" ? input.phone.replace(/\D/g, "") : "";
       const message = typeof input.message === "string" ? input.message.trim() : "";
-      if (!/^\\d{8,15}$/.test(phone) || !message || message.length > 4096) return Response.json({ error: "Provide a valid phone and message." }, { status: 400 });
+      if (!/^\d{8,15}$/.test(phone) || !message || message.length > 4096) return Response.json({ error: "Provide a valid phone and message." }, { status: 400 });
       const sent = await sendWhatsAppMessage(env.WHATSAPP_PHONE_NUMBER_ID, env.WHATSAPP_ACCESS_TOKEN, phone, message, env);
       if (!sent.ok) return Response.json({ error: sent.error || "WhatsApp send failed." }, { status: 502 });
       await saveWhatsAppMessage(sql, phone, "outgoing", message, sent.messageId, "text");
@@ -559,7 +559,7 @@ async function handleAdminRequest(request, env, sql) {
     if (url.pathname === "/admin/memory/delete") {
       const phone = typeof input.phone === "string" ? input.phone.replace(/\D/g, "") : "";
       const key = typeof input.key === "string" ? input.key : "";
-      if (!/^\\d{8,15}$/.test(phone) || !/^[a-z0-9_]{2,80}$/i.test(key)) return Response.json({ error: "Invalid phone or memory key." }, { status: 400 });
+      if (!/^\d{8,15}$/.test(phone) || !/^[a-z0-9_]{2,80}$/i.test(key)) return Response.json({ error: "Invalid phone or memory key." }, { status: 400 });
       await sql`UPDATE whatsapp_customer_memories SET is_active=FALSE,updated_at=NOW() WHERE whatsapp_number=${phone} AND memory_key=${key}`;
       return Response.json({ success: true });
     }
