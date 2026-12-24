@@ -224,9 +224,16 @@ export async function handleOperationsRequest(request, sql) {
     const qty = Number(b.quantity ?? 0), reorder = Number(b.reorder_level ?? 0), cost = money(b.unit_cost ?? 0), price = money(b.unit_price ?? 0);
     if (!name || !Number.isFinite(qty) || qty < 0 || !Number.isFinite(reorder) || reorder < 0 || cost === null || price === null)
       return json({ error: "Provide a name and valid non-negative stock, reorder, cost and price values." }, 400);
-    const rows = await sql`INSERT INTO whatsapp_inventory_items(item_name,sku,unit,quantity,reorder_level,unit_cost,unit_price)
-      VALUES(${name},${sku || null},${unit},${qty},${reorder},${cost},${price}) RETURNING *`;
-    await sql`INSERT INTO whatsapp_inventory_movements(item_id,movement_type,quantity_delta,note) VALUES(${rows[0].id},'opening',${qty},'Opening stock')`;
+    const rows = await sql`
+      WITH created AS (
+        INSERT INTO whatsapp_inventory_items(item_name,sku,unit,quantity,reorder_level,unit_cost,unit_price)
+        VALUES(${name},${sku || null},${unit},${qty},${reorder},${cost},${price}) RETURNING *
+      ), movement AS (
+        INSERT INTO whatsapp_inventory_movements(item_id,movement_type,quantity_delta,note)
+        SELECT id,'opening',quantity,'Opening stock' FROM created RETURNING item_id
+      )
+      SELECT created.* FROM created JOIN movement ON movement.item_id=created.id
+    `;
     if (Number(rows[0].quantity) <= Number(rows[0].reorder_level)) {
       await sql`INSERT INTO whatsapp_admin_notifications(notification_type,title,message,entity_type,entity_id)
         VALUES('low_stock','Low stock: ' || ${name},'Opening quantity is at or below the reorder level.','inventory_item',${String(rows[0].id)})`;
@@ -238,11 +245,18 @@ export async function handleOperationsRequest(request, sql) {
   if (method === "POST" && stockPath) {
     const id = positiveId(stockPath[1]), b = await readBody(request), delta = Number(b?.quantity_delta);
     if (!id || !Number.isFinite(delta) || delta === 0 || Math.abs(delta) > 1000000) return json({ error: "A valid item and non-zero adjustment are required." }, 400);
-    const rows = await sql`UPDATE whatsapp_inventory_items SET quantity=quantity+${delta},updated_at=NOW()
-      WHERE id=${id} AND quantity+${delta} >= 0 RETURNING *`;
+    const rows = await sql`
+      WITH updated AS (
+        UPDATE whatsapp_inventory_items SET quantity=quantity+${delta},updated_at=NOW()
+        WHERE id=${id} AND quantity+${delta} >= 0 RETURNING *
+      ), movement AS (
+        INSERT INTO whatsapp_inventory_movements(item_id,movement_type,quantity_delta,note)
+        SELECT id,${delta > 0 ? "adjustment_in" : "adjustment_out"},${delta},${clean(b.note,300)} FROM updated
+        RETURNING item_id
+      )
+      SELECT updated.* FROM updated JOIN movement ON movement.item_id=updated.id
+    `;
     if (!rows.length) return json({ error: "Item not found or adjustment would make stock negative." }, 409);
-    await sql`INSERT INTO whatsapp_inventory_movements(item_id,movement_type,quantity_delta,note)
-      VALUES(${id},${delta > 0 ? "adjustment_in" : "adjustment_out"},${delta},${clean(b.note,300)})`;
     if (Number(rows[0].quantity) <= Number(rows[0].reorder_level)) {
       await sql`INSERT INTO whatsapp_admin_notifications(notification_type,title,message,entity_type,entity_id)
         SELECT 'low_stock','Low stock: ' || ${rows[0].item_name},'Stock is at or below the reorder level.','inventory_item',${String(id)}
