@@ -26,3 +26,23 @@ CREATE INDEX IF NOT EXISTS whatsapp_enquiries_assigned_idx
 
 CREATE INDEX IF NOT EXISTS whatsapp_conversations_assigned_idx
   ON whatsapp_conversations (assigned_to, updated_at DESC);
+
+ALTER TABLE whatsapp_sales_enquiries
+  ADD COLUMN IF NOT EXISTS status_changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+
+ALTER TABLE whatsapp_messages
+  ADD COLUMN IF NOT EXISTS message_status VARCHAR(20) NOT NULL DEFAULT 'received'
+  CHECK (message_status IN ('received','sent','delivered','read','failed'));
+
+CREATE TABLE IF NOT EXISTS whatsapp_quote_status_history (
+  id BIGSERIAL PRIMARY KEY,
+  quote_id BIGINT NOT NULL REFERENCES whatsapp_quotes(id) ON DELETE CASCADE,
+  from_status VARCHAR(20),
+  to_status VARCHAR(20) NOT NULL,
+  changed_by VARCHAR(80) NOT NULL DEFAULT 'system',
+  note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS whatsapp_quote_status_history_idx
+  ON whatsapp_quote_status_history (quote_id, created_at DESC);
