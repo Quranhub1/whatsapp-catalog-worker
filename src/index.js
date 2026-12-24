@@ -491,12 +491,13 @@ async function handleAdminRequest(request, env, sql) {
   if (!constantTimeEqual(supplied, env.ADMIN_API_KEY)) return Response.json({ error: "Unauthorized" }, { status: 401 });
   const url = new URL(request.url);
   if (request.method === "GET" && url.pathname === "/admin/overview") {
-    const [enquiries, handoffs, conversations] = await Promise.all([
+    const [enquiries, handoffs, conversations, events] = await Promise.all([
       sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_sales_enquiries GROUP BY status`,
       sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_handoffs GROUP BY status`,
       sql`SELECT COUNT(*)::int AS count FROM whatsapp_conversations`,
+      sql`SELECT event_type, COUNT(*)::int AS count FROM whatsapp_bot_events WHERE created_at >= NOW() - INTERVAL '7 days' GROUP BY event_type ORDER BY count DESC LIMIT 12`,
     ]);
-    return Response.json({ enquiries, handoffs, conversations: conversations[0]?.count || 0 });
+    return Response.json({ enquiries, handoffs, conversations: conversations[0]?.count || 0, events_last_7_days: events });
   }
   if (request.method === "GET" && url.pathname === "/admin/conversations") {
     const phone = url.searchParams.get("phone");
@@ -818,6 +819,7 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   );
   if (!result.ok) {
     console.error("Catalogue reply was not delivered", { messageId: message.id, status: result.status });
+    await sql`INSERT INTO whatsapp_bot_events (whatsapp_number,event_type,event_data) VALUES (${phone},'message_send_failed',${JSON.stringify({ status: result.status })}::jsonb)`;
   } else {
     await saveWhatsAppMessage(
       sql,
@@ -827,6 +829,7 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
       result.messageId,
       "text",
     );
+    await sql`INSERT INTO whatsapp_bot_events (whatsapp_number,event_type,event_data) VALUES (${phone},'message_sent','{}'::jsonb)`;
   }
 }
 
@@ -869,6 +872,7 @@ async function handleIncomingWebhook(payload, env) {
             incoming.id || null,
             incoming.type || "text",
           );
+          await sql`INSERT INTO whatsapp_bot_events (whatsapp_number,event_type,event_data) VALUES (${from},'message_received',${JSON.stringify({ type: incoming.type || "text" })}::jsonb)`;
 
           const durableSignal = /\b(remember|my business|our business|i own|i run|we are|my project|our project|i need|we need|my budget|our budget|prefer|my name is|i am called)\b/i.test(incomingText);
           const [memoryCount] = await sql`SELECT COUNT(*)::int AS count FROM whatsapp_messages WHERE whatsapp_number=${from} AND direction='incoming'`;
