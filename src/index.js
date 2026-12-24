@@ -688,6 +688,20 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   const customerName = name || conversation?.customer_name || null;
 
   let reply;
+  const handoffRequested = /\\b(human|agent|representative|staff member|speak to someone|talk to someone|complaint|refund)\\b/i.test(incomingText);
+  if (conversation?.handoff_active) {
+    reply = "Your conversation is waiting for a JOES TECHNOLOGIES team member. Automated replies are paused for this chat. You can send additional details while you wait.";
+  } else if (handoffRequested) {
+    await sql`
+      INSERT INTO whatsapp_handoffs (whatsapp_number, customer_name, reason)
+      VALUES (${phone}, ${customerName}, ${incomingText.slice(0, 500)})
+    `;
+    await sql`
+      UPDATE whatsapp_conversations SET handoff_active=TRUE, handoff_reason=${incomingText.slice(0, 500)}, updated_at=NOW()
+      WHERE whatsapp_number=${phone}
+    `;
+    reply = "I have flagged your conversation for the JOES TECHNOLOGIES team. A team member will follow up here. You can continue adding details while you wait.";
+  }
   const serviceNames = [
     "Website Development",
     "Custom Software Development",
@@ -697,7 +711,9 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
   ];
   const selectedService = /^[1-5]$/.test(command) ? serviceNames[Number(command) - 1] : null;
   const mentionedService = findServiceOption(incomingText);
-  if (/https?:\/\/call\.whatsapp\.com\/video\//i.test(incomingText)) {
+  if (reply) {
+    // Handover takes priority over automated responses.
+  } else if (/https?:\/\/call\.whatsapp\.com\/video\//i.test(incomingText)) {
     await saveConversation(sql, phone, customerName, "idle");
     reply = "I received your WhatsApp video-call link. I cannot join a call automatically from this chat. Please tell us what you need here, or message us to arrange a suitable time.";
   } else if (["hi", "hello", "hey", "start", "menu", "help", "0"].includes(command)) {
