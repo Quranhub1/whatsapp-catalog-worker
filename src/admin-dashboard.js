@@ -1,4 +1,4 @@
-export default String.raw\`<!doctype html>
+export default String.raw`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -79,4 +79,4 @@ $('replyForm').addEventListener('submit',async function(event){event.preventDefa
 })();
 </script>
 </body>
-</html>\`
+</html>`
