@@ -1,5 +1,6 @@
 import ADMIN_DASHBOARD_HTML from "./admin-dashboard.js";
 import { neon } from "@neondatabase/serverless";
+import { handleOperationsRequest } from "./operations-suite.js";
 
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8" };
 
@@ -546,6 +547,8 @@ async function handleAdminRequest(request, env, sql) {
     || request.headers.get("x-admin-api-key") || "";
   if (!constantTimeEqual(supplied, env.ADMIN_API_KEY)) return Response.json({ error: "Unauthorized" }, { status: 401 });
   const url = new URL(request.url);
+  const operationsResponse = await handleOperationsRequest(request, sql);
+  if (operationsResponse) return operationsResponse;
   if (request.method === "GET" && url.pathname === "/admin/overview") {
     const [enquiries, handoffs, conversations, events] = await Promise.all([
       sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_sales_enquiries GROUP BY status`,
