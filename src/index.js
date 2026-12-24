@@ -1056,6 +1056,26 @@ async function generateAiReply(sql, question, env, phone) {
   }
 }
 
+async function getCustomerSelfServiceReply(sql, phone, command) {
+  if (/^(quote status|my quotes|quotation status|check quote)$/.test(command)) {
+    const rows = await sql\`SELECT quote_number,title,status,total_amount,currency,valid_until FROM whatsapp_quotes WHERE whatsapp_number=\${phone} ORDER BY created_at DESC LIMIT 5\`;
+    return rows.length ? ["Your recent quotations:", ...rows.map((q) => q.quote_number + " · " + q.title + " · " + q.status + " · " + Number(q.total_amount).toLocaleString("en-UG") + " " + q.currency + (q.valid_until ? " · valid until " + q.valid_until : ""))].join("\\n") : "There are no quotations linked to this WhatsApp number yet.";
+  }
+  if (/^(project status|my project|project progress|track project)$/.test(command)) {
+    const rows = await sql\`SELECT project_code,name,status,target_date FROM whatsapp_projects WHERE whatsapp_number=\${phone} ORDER BY created_at DESC LIMIT 5\`;
+    return rows.length ? ["Your project updates:", ...rows.map((p) => (p.project_code || "Project") + " · " + p.name + " · " + p.status + (p.target_date ? " · target " + p.target_date : ""))].join("\\n") : "There are no projects linked to this WhatsApp number yet.";
+  }
+  if (/^(balance|my balance|outstanding balance|invoice status|my invoices)$/.test(command)) {
+    const rows = await sql\`SELECT id,title,currency,total_amount,paid_amount,status,due_date FROM whatsapp_invoices WHERE whatsapp_number=\${phone} AND status <> 'void' ORDER BY created_at DESC LIMIT 8\`;
+    return rows.length ? ["Your invoices and balances:", ...rows.map((i) => "Invoice #" + i.id + " · " + i.title + " · " + i.status + " · balance " + Math.max(0,Number(i.total_amount)-Number(i.paid_amount)).toLocaleString("en-UG") + " " + i.currency + (i.due_date ? " · due " + i.due_date : ""))].join("\\n") : "There are no invoices linked to this WhatsApp number yet.";
+  }
+  if (/^(payment history|my payments|receipt|my receipt)$/.test(command)) {
+    const rows = await sql\`SELECT p.amount,p.method,p.reference,p.created_at,i.title,i.currency FROM whatsapp_invoice_payments p JOIN whatsapp_invoices i ON i.id=p.invoice_id WHERE i.whatsapp_number=\${phone} AND p.status='confirmed' ORDER BY p.created_at DESC LIMIT 8\`;
+    return rows.length ? ["Your recent invoice payments:", ...rows.map((p) => Number(p.amount).toLocaleString("en-UG") + " " + p.currency + " · " + p.title + " · " + p.method + (p.reference ? " · ref " + p.reference : "") + " · " + new Date(p.created_at).toLocaleDateString("en-UG"))].join("\\n") : "No confirmed invoice payments are linked to this WhatsApp number yet.";
+  }
+  return null;
+}
+
 async function processCustomerMessage(sql, message, env, phoneNumberId) {
   const phone = message.from;
   const incomingText = getMessageText(message);
@@ -1109,6 +1129,8 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
         ? "Thank you. Your acceptance of quotation " + quotes[0].quote_number + " has been recorded. The JOES TECHNOLOGIES team will coordinate the project start and initial payment."
         : "Your response to quotation " + quotes[0].quote_number + " has been recorded. If you would like us to revise the scope, please tell us what should change.";
     }
+  } else if (/^(quote status|my quotes|quotation status|check quote|project status|my project|project progress|track project|balance|my balance|outstanding balance|invoice status|my invoices|payment history|my payments|receipt|my receipt)$/.test(command)) {
+    reply = await getCustomerSelfServiceReply(sql, phone, command);
   }
   const serviceNames = [
     "Website Development",
