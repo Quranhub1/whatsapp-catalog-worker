@@ -740,15 +740,40 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
     reply = await listPortfolio(sql);
   } else if (["contact", "enquiry", "inquiry", "quote", "request a quote"].includes(command)) {
     await saveConversation(sql, phone, customerName, "awaiting_enquiry");
-    reply = "Please describe what you need, including the service or software you are interested in. Your message will be recorded as an enquiry for JOES TECHNOLOGIES.";
+    await sql`UPDATE whatsapp_conversations SET enquiry_step='service', enquiry_data='{}'::jsonb WHERE whatsapp_number=${phone}`;
+    reply = "Let's prepare your project enquiry. Which service or solution are you interested in?";
   } else if (state === "awaiting_enquiry") {
-    await sql`
-      INSERT INTO customer_enquiries
-        (whatsapp_number, customer_name, product_id, message, status)
-      VALUES (${phone}, ${customerName}, NULL, ${incomingText.slice(0, 4000)}, 'new')
-    `;
-    await saveConversation(sql, phone, customerName, "idle");
-    reply = "Thank you. Your enquiry has been recorded for the JOES TECHNOLOGIES team. We will follow up with you on WhatsApp.";
+    const step = conversation?.enquiry_step || "service";
+    const data = conversation?.enquiry_data || {};
+    if (step === "service") {
+      data.service_interest = incomingText.slice(0, 180);
+      await sql`UPDATE whatsapp_conversations SET enquiry_step='size', enquiry_data=${JSON.stringify(data)}::jsonb WHERE whatsapp_number=${phone}`;
+      reply = "What type and approximate size is your organisation or project? For example, a school with 800 students or a small pharmacy.";
+    } else if (step === "size") {
+      data.organisation_size = incomingText.slice(0, 180);
+      await sql`UPDATE whatsapp_conversations SET enquiry_step='features', enquiry_data=${JSON.stringify(data)}::jsonb WHERE whatsapp_number=${phone}`;
+      reply = "Which main features or problems should the solution address?";
+    } else if (step === "features") {
+      data.required_features = incomingText.slice(0, 2000);
+      await sql`UPDATE whatsapp_conversations SET enquiry_step='budget', enquiry_data=${JSON.stringify(data)}::jsonb WHERE whatsapp_number=${phone}`;
+      reply = "Do you have an estimated budget range? You can reply 'not sure'.";
+    } else if (step === "budget") {
+      data.budget_range = incomingText.slice(0, 180);
+      await sql`UPDATE whatsapp_conversations SET enquiry_step='timeline', enquiry_data=${JSON.stringify(data)}::jsonb WHERE whatsapp_number=${phone}`;
+      reply = "What is your preferred timeline for starting or completing this project?";
+    } else {
+      data.target_timeline = incomingText.slice(0, 180);
+      await sql`
+        INSERT INTO whatsapp_sales_enquiries
+          (whatsapp_number, customer_name, service_interest, organisation_size, required_features, budget_range, target_timeline, source_message)
+        VALUES
+          (${phone}, ${customerName}, ${data.service_interest || null}, ${data.organisation_size || null},
+           ${data.required_features || null}, ${data.budget_range || null}, ${data.target_timeline},
+           ${JSON.stringify(data).slice(0, 4000)})
+      `;
+      await sql`UPDATE whatsapp_conversations SET state='idle', enquiry_step=NULL, enquiry_data='{}'::jsonb, updated_at=NOW() WHERE whatsapp_number=${phone}`;
+      reply = "Thank you. Your project enquiry has been recorded with the details you provided. The JOES TECHNOLOGIES team can review the scope and follow up here.";
+    }
   } else {
     await saveConversation(sql, phone, customerName, "idle");
     reply = await generateAiReply(sql, incomingText, env, phone)
