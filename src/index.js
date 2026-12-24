@@ -1317,6 +1317,8 @@ async function handleIncomingWebhook(payload, env) {
 async function runFollowUpScheduler(env) {
   if (!env.DATABASE_URL) return;
   const sql = neon(env.DATABASE_URL);
+  const settings = await sql`SELECT setting_value FROM whatsapp_automation_settings WHERE setting_key='schedule_enabled' LIMIT 1`;
+  if (settings[0]?.setting_value === "false") return 0;
   const rows = await sql`
     WITH due AS (
       SELECT e.id,e.customer_name,e.whatsapp_number,e.service_interest,e.next_follow_up_at,e.follow_up_count,
