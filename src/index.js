@@ -508,7 +508,7 @@ async function handleAdminRequest(request, env, sql) {
     return Response.json({ conversations: rows });
   }
   if (request.method === "GET" && url.pathname === "/admin/handoffs") {
-    const rows = await sql`SELECT * FROM whatsapp_handoffs WHERE status <> 'resolved' ORDER BY created_at ASC LIMIT 100\`;
+    const rows = await sql`SELECT * FROM whatsapp_handoffs WHERE status <> 'resolved' ORDER BY created_at ASC LIMIT 100`;
     return Response.json({ handoffs: rows });
   }
   if (request.method === "GET" && url.pathname === "/admin/follow-ups") {
@@ -523,7 +523,7 @@ async function handleAdminRequest(request, env, sql) {
         AND next_follow_up_at IS NOT NULL
       ORDER BY next_follow_up_at ASC
       LIMIT 100
-    \`;
+    `;
     return Response.json({ follow_ups: rows });
   }
 
@@ -554,15 +554,15 @@ async function handleAdminRequest(request, env, sql) {
       const rows = await sql`
         UPDATE whatsapp_handoffs SET status='claimed',claimed_by=${agent},updated_at=NOW()
         WHERE whatsapp_number=${phone} AND status='open' RETURNING id
-      \`;
+      `;
       if (!rows.length) return Response.json({ error: "No open handoff was available to claim." }, { status: 409 });
       return Response.json({ success: true, claimed_by: agent });
     }
     if (url.pathname === "/admin/handoff/resolve") {
       const phone = typeof input.phone === "string" ? input.phone.replace(/\D/g, "") : "";
       if (!phone) return Response.json({ error: "Phone is required." }, { status: 400 });
-      await sql`UPDATE whatsapp_conversations SET handoff_active=FALSE,handoff_reason=NULL,updated_at=NOW() WHERE whatsapp_number=${phone}\`;
-      await sql`UPDATE whatsapp_handoffs SET status='resolved',resolved_at=NOW(),updated_at=NOW() WHERE whatsapp_number=${phone} AND status <> 'resolved'\`;
+      await sql`UPDATE whatsapp_conversations SET handoff_active=FALSE,handoff_reason=NULL,updated_at=NOW() WHERE whatsapp_number=${phone}`;
+      await sql`UPDATE whatsapp_handoffs SET status='resolved',resolved_at=NOW(),updated_at=NOW() WHERE whatsapp_number=${phone} AND status <> 'resolved'`;
       return Response.json({ success: true });
     }
     if (url.pathname === "/admin/follow-ups/complete") {
@@ -581,7 +581,7 @@ async function handleAdminRequest(request, env, sql) {
         WHERE id = ${id} AND status IN ('new','contacted','negotiating')
           AND follow_up_count < 3
         RETURNING id, follow_up_count, next_follow_up_at
-      \`;
+      `;
       if (!rows.length) return Response.json({ error: "This enquiry has no remaining follow-up reminders." }, { status: 409 });
       return Response.json({ success: true, follow_up: rows[0] });
     }
