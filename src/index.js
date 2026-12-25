@@ -1062,6 +1062,28 @@ async function handleAdminRequest(request, env, sql) {
       if (!rows.length) return Response.json({ error: "Conversation not found." }, { status: 404 });
       return Response.json({ success: true, conversation: rows[0] });
     }
+    if (url.pathname === "/admin/conversations/unassign") {
+      const phone = typeof input.phone === "string" ? input.phone.replace(/\\D/g, "") : "";
+      if (!/^\\d{8,15}$/.test(phone)) return Response.json({ error: "A valid WhatsApp number is required." }, { status: 400 });
+      const rows = await sql`
+        UPDATE whatsapp_conversations
+        SET assigned_to='Unassigned', handoff_active=FALSE, handoff_reason=NULL,
+            state='idle', updated_at=NOW()
+        WHERE whatsapp_number=${phone}
+        RETURNING whatsapp_number, assigned_to, handoff_active
+      `;
+      if (!rows.length) return Response.json({ error: "Conversation not found." }, { status: 404 });
+      await sql`
+        UPDATE whatsapp_handoffs
+        SET status='resolved', resolved_at=NOW(), updated_at=NOW()
+        WHERE whatsapp_number=${phone} AND status <> 'resolved'
+      `;
+      await sql`
+        INSERT INTO whatsapp_bot_events (whatsapp_number,event_type,event_data)
+        VALUES (${phone},'automation_resumed',${JSON.stringify({ source: "admin_unassign" })}::jsonb)
+      `;
+      return Response.json({ success: true, conversation: rows[0], automated_replies: true });
+    }
     if (url.pathname === "/admin/knowledge") {
       const title = typeof input.title === "string" ? input.title.trim().slice(0,180) : "";
       const content = typeof input.content === "string" ? input.content.trim().slice(0,10000) : "";
