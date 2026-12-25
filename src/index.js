@@ -362,8 +362,7 @@ async function flushInboundBatch(sql, phone, env) {
   const items = Array.isArray(batch.pending_messages) ? batch.pending_messages : [];
   const texts = items.map((item) => String(item.text || "").trim()).filter(Boolean);
   if (!texts.length) return;
-  const combinedText = texts.join("\\n");
-  const last = items[items.length - 1] || {};
+  const combinedText = texts.join("\n");
   const synthetic = {
     from: phone,
     id: "batch-" + phone + "-" + batch.generation,
@@ -374,6 +373,11 @@ async function flushInboundBatch(sql, phone, env) {
   };
   try {
     await processCustomerMessage(sql, synthetic, env, batch.phone_number_id);
+    const durableSignal = texts.some((text) => /\\b(remember|my business|our business|i own|i run|we are|my project|our project|i need|we need|my budget|our budget|prefer|my name is|i am called)\\b/i.test(text));
+    const [memoryCount] = await sql`SELECT COUNT(*)::int AS count FROM whatsapp_messages WHERE whatsapp_number=${phone} AND direction='incoming'`;
+    if (durableSignal || (memoryCount?.count || 0) % 5 === 0) {
+      await extractCustomerMemories(sql, phone, env);
+    }
   } catch (error) {
     console.error("Failed to process consolidated WhatsApp batch", {
       phone, generation: batch.generation, error: String(error),
