@@ -1181,8 +1181,10 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
     }
   } else {
     await saveConversation(sql, phone, customerName, "idle");
+    // Natural conversation is handled by the AI only. Do not run a second
+    // catalogue keyword fallback for greetings, acknowledgements, or free text.
     reply = await generateAiReply(sql, incomingText, env, phone)
-      || await searchCatalogue(sql, incomingText.slice(0, 120));
+      || "Thanks for your message. Could you tell me a little more about what you would like to know?";
   }
 
   const result = await sendWhatsAppMessage(
