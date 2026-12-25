@@ -1399,10 +1399,10 @@ async function handleIncomingWebhook(payload, env) {
       }
     }
   }
-  for (const phone of recipients) {
+  await Promise.all([...recipients].map(async (phone) => {
     await sleep(3500);
     await flushInboundBatch(sql, phone, env);
-  }
+  }));
 }
 
 export default {
