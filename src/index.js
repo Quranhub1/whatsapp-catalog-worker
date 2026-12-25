@@ -705,11 +705,51 @@ function formatQuoteMessage(quote) {
   ].filter(Boolean).join("\n").slice(0, 4096);
 }
 
+async function sha256Hex(value) {
+  const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest)).map((b)=>b.toString(16).padStart(2,"0")).join("");
+}
+async function deriveStaffPassword(password,salt) {
+  const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(password),"PBKDF2",false,["deriveBits"]);
+  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",hash:"SHA-256",salt:new TextEncoder().encode(salt),iterations:210000},key,256);
+  return Array.from(new Uint8Array(bits)).map((b)=>b.toString(16).padStart(2,"0")).join("");
+}
 async function handleAdminRequest(request, env, sql) {
   if (!env.ADMIN_API_KEY) return Response.json({ error: "Admin API is not configured." }, { status: 503 });
-  const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "")
-    || request.headers.get("x-admin-api-key") || "";
-  if (!constantTimeEqual(supplied, env.ADMIN_API_KEY)) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  const url = new URL(request.url);
+  await sql`CREATE TABLE IF NOT EXISTS whatsapp_staff (
+    id BIGSERIAL PRIMARY KEY, name VARCHAR(100) NOT NULL, email VARCHAR(254) NOT NULL UNIQUE,
+    role VARCHAR(30) NOT NULL DEFAULT 'sales_agent' CHECK (role IN ('supervisor','sales_agent','support_agent')),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE, password_salt TEXT, password_hash TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`;
+  await sql`ALTER TABLE whatsapp_staff ADD COLUMN IF NOT EXISTS password_salt TEXT`;
+  await sql`ALTER TABLE whatsapp_staff ADD COLUMN IF NOT EXISTS password_hash TEXT`;
+  await sql`CREATE TABLE IF NOT EXISTS whatsapp_staff_sessions (
+    token_hash TEXT PRIMARY KEY, staff_id BIGINT NOT NULL REFERENCES whatsapp_staff(id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`;
+  if (request.method === "POST" && url.pathname === "/admin/staff/login") {
+    let input; try { input = await request.json(); } catch { return Response.json({error:"Invalid login data."},{status:400}); }
+    const name = typeof input.name === "string" ? input.name.trim() : "";
+    const password = typeof input.password === "string" ? input.password : "";
+    if (!name || password.length < 8 || password.length > 256) return Response.json({error:"Enter your staff name and password."},{status:400});
+    const [member] = await sql`SELECT id,name,role,password_salt,password_hash FROM whatsapp_staff WHERE LOWER(name)=LOWER(${name}) AND is_active=TRUE LIMIT 1`;
+    if (!member || !member.password_salt || !member.password_hash || !constantTimeEqual(await deriveStaffPassword(password,member.password_salt),member.password_hash)) return Response.json({error:"Invalid staff name or password."},{status:401});
+    const token = crypto.randomUUID()+"."+crypto.randomUUID();
+    await sql`INSERT INTO whatsapp_staff_sessions(token_hash,staff_id,expires_at) VALUES(${await sha256Hex(token)},${member.id},NOW()+INTERVAL '12 hours')`;
+    return Response.json({success:true,token,staff:{id:member.id,name:member.name,role:member.role}});
+  }
+  const supplied = request.headers.get("authorization")?.replace(/^Bearer\\s+/i, "") || "";
+  const key = request.headers.get("x-admin-api-key") || supplied;
+  const isAdmin = !!env.ADMIN_API_KEY && constantTimeEqual(key,env.ADMIN_API_KEY);
+  let staffUser = null;
+  if (!isAdmin && supplied) {
+    const [session] = await sql`SELECT s.staff_id,st.name,st.role FROM whatsapp_staff_sessions s JOIN whatsapp_staff st ON st.id=s.staff_id WHERE s.token_hash=${await sha256Hex(supplied)} AND s.expires_at>NOW() AND st.is_active=TRUE LIMIT 1`;
+    if (session) staffUser = session;
+  }
+  if (!isAdmin && !staffUser) return Response.json({error:"Unauthorized"},{status:401});
+  if (staffUser && !((request.method==="GET" && url.pathname==="/admin/conversations") || (request.method==="POST" && ["/admin/reply","/admin/staff/logout"].includes(url.pathname)))) return Response.json({error:"This action is not available to staff accounts."},{status:403});
   await sql`CREATE TABLE IF NOT EXISTS whatsapp_staff (
     id BIGSERIAL PRIMARY KEY, name VARCHAR(100) NOT NULL,
     email VARCHAR(254) NOT NULL UNIQUE,
@@ -719,7 +759,6 @@ async function handleAdminRequest(request, env, sql) {
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`;
-  const url = new URL(request.url);
   if (request.method === "GET" && url.pathname === "/admin/staff") {
     const staff = await sql`SELECT id,name,email,role,is_active,created_at FROM whatsapp_staff ORDER BY is_active DESC,name ASC`;
     return Response.json({ staff });
@@ -738,12 +777,12 @@ async function handleAdminRequest(request, env, sql) {
     const search = (url.searchParams.get("search") || "").trim().slice(0, 120);
     const pattern = "%" + search + "%";
     const rows = phone
-      ? (search
+      ? (staffUser ? await sql`SELECT direction,message_text,message_type,message_status,created_at FROM whatsapp_messages WHERE whatsapp_number=${phone} AND EXISTS (SELECT 1 FROM whatsapp_conversations c WHERE c.whatsapp_number=${phone} AND c.assigned_to=${staffUser.name}) ORDER BY created_at DESC,id DESC LIMIT 100` : (search
         ? await sql`SELECT direction,message_text,message_type,message_status,created_at FROM whatsapp_messages WHERE whatsapp_number=${phone} AND message_text ILIKE ${pattern} ORDER BY created_at DESC,id DESC LIMIT 100`
-        : await sql`SELECT direction,message_text,message_type,message_status,created_at FROM whatsapp_messages WHERE whatsapp_number=${phone} ORDER BY created_at DESC,id DESC LIMIT 100`)
-      : (search
+        : await sql`SELECT direction,message_text,message_type,message_status,created_at FROM whatsapp_messages WHERE whatsapp_number=${phone} ORDER BY created_at DESC,id DESC LIMIT 100`))
+      : (staffUser ? await sql`SELECT c.whatsapp_number,c.customer_name,c.state,c.handoff_active,c.assigned_to,c.updated_at,(SELECT message_text FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number ORDER BY created_at DESC,id DESC LIMIT 1) AS last_message FROM whatsapp_conversations c WHERE c.assigned_to=${staffUser.name} ORDER BY c.updated_at DESC LIMIT 100` : (search
         ? await sql`SELECT c.whatsapp_number,c.customer_name,c.state,c.handoff_active,c.assigned_to,c.updated_at,(SELECT message_text FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number ORDER BY created_at DESC,id DESC LIMIT 1) AS last_message FROM whatsapp_conversations c WHERE c.whatsapp_number ILIKE ${pattern} OR COALESCE(c.customer_name,'') ILIKE ${pattern} OR EXISTS (SELECT 1 FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number AND m.message_text ILIKE ${pattern}) ORDER BY c.updated_at DESC LIMIT 100`
-        : await sql`SELECT c.whatsapp_number,c.customer_name,c.state,c.handoff_active,c.assigned_to,c.updated_at,(SELECT message_text FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number ORDER BY created_at DESC,id DESC LIMIT 1) AS last_message FROM whatsapp_conversations c ORDER BY c.updated_at DESC LIMIT 100`);
+        : await sql`SELECT c.whatsapp_number,c.customer_name,c.state,c.handoff_active,c.assigned_to,c.updated_at,(SELECT message_text FROM whatsapp_messages m WHERE m.whatsapp_number=c.whatsapp_number ORDER BY created_at DESC,id DESC LIMIT 1) AS last_message FROM whatsapp_conversations c ORDER BY c.updated_at DESC LIMIT 100`));
     return Response.json({ conversations: rows });
   }
   if (request.method === "GET" && url.pathname === "/admin/handoffs") {
@@ -843,10 +882,14 @@ async function handleAdminRequest(request, env, sql) {
     if (url.pathname === "/admin/staff") {
       const name = typeof input.name === "string" ? input.name.trim().replace(/\s+/g," ").slice(0,100) : "";
       const email = typeof input.email === "string" ? input.email.trim().toLowerCase().slice(0,254) : "";
+      const password = typeof input.password === "string" ? input.password : "";
+      if (password.length < 8 || password.length > 256) return Response.json({error:"Staff passwords must be at least 8 characters."},{status:400});
+      const passwordSalt = crypto.randomUUID();
+      const passwordHash = await deriveStaffPassword(password,passwordSalt);
       const role = ["supervisor","sales_agent","support_agent"].includes(input.role) ? input.role : "sales_agent";
       if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return Response.json({ error: "Enter a staff name and valid email address." }, { status: 400 });
       try {
-        const rows = await sql`INSERT INTO whatsapp_staff(name,email,role) VALUES(${name},${email},${role}) RETURNING id,name,email,role,is_active,created_at`;
+        const rows = await sql`INSERT INTO whatsapp_staff(name,email,role,password_salt,password_hash) VALUES(${name},${email},${role},${passwordSalt},${passwordHash}) RETURNING id,name,email,role,is_active,created_at`;
         return Response.json({ success: true, staff: rows[0] }, { status: 201 });
       } catch (error) {
         if (String(error).includes("whatsapp_staff_email_key")) return Response.json({ error: "That email address is already registered." }, { status: 409 });
@@ -1017,8 +1060,17 @@ async function handleAdminRequest(request, env, sql) {
       const rows = await sql`INSERT INTO whatsapp_project_payments(project_id,amount,currency,payment_method,reference,payment_date,status,notes) VALUES(${projectId},${amount},${project.currency},${method},${reference},COALESCE(${paymentDate}::date,CURRENT_DATE),${paymentStatus},${notes}) RETURNING *`;
       return Response.json({ success: true, payment: rows[0] }, { status: 201 });
     }
+    if (url.pathname === "/admin/staff/logout") {
+      const token = request.headers.get("authorization")?.replace(/^Bearer\\s+/i,"") || "";
+      await sql`DELETE FROM whatsapp_staff_sessions WHERE token_hash=${await sha256Hex(token)}`;
+      return Response.json({success:true});
+    }
     if (url.pathname === "/admin/reply") {
       const phone = typeof input.phone === "string" ? input.phone.replace(/\D/g, "") : "";
+      if (staffUser) {
+        const [owned] = await sql`SELECT 1 FROM whatsapp_conversations WHERE whatsapp_number=${phone} AND assigned_to=${staffUser.name} LIMIT 1`;
+        if (!owned) return Response.json({error:"You can only reply to conversations assigned to you."},{status:403});
+      }
       const message = typeof input.message === "string" ? input.message.trim() : "";
       if (!/^\d{8,15}$/.test(phone) || !message || message.length > 4096) return Response.json({ error: "Provide a valid phone and message." }, { status: 400 });
       const sent = await sendWhatsAppMessage(env.WHATSAPP_PHONE_NUMBER_ID, env.WHATSAPP_ACCESS_TOKEN, phone, message, env);
