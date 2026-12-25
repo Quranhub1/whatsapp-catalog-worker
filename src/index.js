@@ -888,7 +888,10 @@ async function handleAdminRequest(request, env, sql) {
       const passwordSalt = crypto.randomUUID();
       const passwordHash = await deriveStaffPassword(password,passwordSalt);
       const role = ["supervisor","sales_agent","support_agent"].includes(input.role) ? input.role : "sales_agent";
-      if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return Response.json({ error: "Enter a staff name and valid email address." }, { status: 400 });
+      if (!name || name.length < 2) return Response.json({ error: "Enter the staff member's full name." }, { status: 400 });
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return Response.json({ error: "Enter a valid email address or leave it blank." }, { status: 400 });
+      const [existingName] = await sql`SELECT id FROM whatsapp_staff WHERE LOWER(name)=LOWER(${name}) LIMIT 1`;
+      if (existingName) return Response.json({ error: "A staff account with that name already exists. Use a distinct full name." }, { status: 409 });
       try {
         const rows = await sql`INSERT INTO whatsapp_staff(name,email,role,password_salt,password_hash) VALUES(${name},${email},${role},${passwordSalt},${passwordHash}) RETURNING id,name,email,role,is_active,created_at`;
         return Response.json({ success: true, staff: rows[0] }, { status: 201 });
@@ -900,8 +903,18 @@ async function handleAdminRequest(request, env, sql) {
     if (url.pathname === "/admin/staff/update") {
       const id = Number(input.id), active = input.is_active !== false;
       const role = ["supervisor","sales_agent","support_agent"].includes(input.role) ? input.role : null;
+      const newPassword = typeof input.password === "string" ? input.password : "";
       if (!Number.isSafeInteger(id) || id <= 0) return Response.json({ error: "A valid staff ID is required." }, { status: 400 });
-      const rows = await sql`UPDATE whatsapp_staff SET is_active=${active},role=COALESCE(${role},role),updated_at=NOW() WHERE id=${id} RETURNING id,name,email,role,is_active`;
+      if (newPassword && (newPassword.length < 8 || newPassword.length > 256)) return Response.json({ error: "New passwords must be 8–256 characters." }, { status: 400 });
+      let rows;
+      if (newPassword) {
+        const salt = crypto.randomUUID();
+        const hash = await deriveStaffPassword(newPassword,salt);
+        rows = await sql`UPDATE whatsapp_staff SET is_active=${active},role=COALESCE(${role},role),password_salt=${salt},password_hash=${hash},updated_at=NOW() WHERE id=${id} RETURNING id,name,email,role,is_active`;
+        await sql`DELETE FROM whatsapp_staff_sessions WHERE staff_id=${id}`;
+      } else {
+        rows = await sql`UPDATE whatsapp_staff SET is_active=${active},role=COALESCE(${role},role),updated_at=NOW() WHERE id=${id} RETURNING id,name,email,role,is_active`;
+      }
       if (!rows.length) return Response.json({ error: "Staff member not found." }, { status: 404 });
       if (!active) {
         await sql`UPDATE whatsapp_conversations SET assigned_to='Unassigned',updated_at=NOW() WHERE assigned_to=${rows[0].name}`;
