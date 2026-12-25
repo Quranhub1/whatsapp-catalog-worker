@@ -376,16 +376,20 @@ async function flushInboundBatch(sql, phone, env) {
   if (!lock) return;
 
   try {
+    // Keep queued messages until processing succeeds; never discard on failure.
     const [batch] = await sql`
-      UPDATE whatsapp_inbound_batches
-      SET processed_generation=generation, pending_messages='[]'::jsonb,
-          processing_started_at=NOW(), updated_at=NOW()
+      SELECT generation, pending_messages, customer_name, phone_number_id
+      FROM whatsapp_inbound_batches
       WHERE whatsapp_number=${phone}
         AND generation > processed_generation
         AND updated_at <= NOW() - INTERVAL '5 seconds'
-      RETURNING generation, pending_messages, customer_name, phone_number_id
+      LIMIT 1
     `;
     if (!batch) return;
+    await sql`
+      UPDATE whatsapp_inbound_batches SET processing_started_at=NOW()
+      WHERE whatsapp_number=${phone}
+    `;
 
     const items = Array.isArray(batch.pending_messages) ? batch.pending_messages : [];
     const texts = items.map((item) => String(item.text || "").trim()).filter(Boolean);
@@ -401,13 +405,32 @@ async function flushInboundBatch(sql, phone, env) {
     };
     try {
       await processCustomerMessage(sql, synthetic, env, batch.phone_number_id);
+      // Remove only the messages included in this successful turn. New arrivals
+      // appended while the AI was running remain queued.
+      await sql`
+        UPDATE whatsapp_inbound_batches
+        SET processed_generation=GREATEST(processed_generation, ${batch.generation}),
+            pending_messages=COALESCE((
+              SELECT jsonb_agg(item ORDER BY ordinal)
+              FROM jsonb_array_elements(pending_messages) WITH ORDINALITY AS queued(item, ordinal)
+              WHERE ordinal > ${items.length}
+            ), '[]'::jsonb),
+            processing_started_at=NULL,
+            updated_at=NOW()
+        WHERE whatsapp_number=${phone}
+      `;
       const durableSignal = texts.some((text) => /\b(remember|my business|our business|i own|i run|we are|my project|our project|i need|we need|my budget|our budget|prefer|my name is|i am called)\b/i.test(text));
       const [memoryCount] = await sql`SELECT COUNT(*)::int AS count FROM whatsapp_messages WHERE whatsapp_number=${phone} AND direction='incoming'`;
       if (durableSignal || (memoryCount?.count || 0) % 5 === 0) {
         await extractCustomerMemories(sql, phone, env);
       }
     } catch (error) {
-      console.error("Failed to process consolidated WhatsApp batch", {
+      // Retain the unprocessed batch so a later webhook can retry it.
+      await sql`
+        UPDATE whatsapp_inbound_batches SET processing_started_at=NULL
+        WHERE whatsapp_number=${phone}
+      `;
+      console.error("Failed to process consolidated WhatsApp batch; retained for retry", {
         phone, generation: batch.generation, error: String(error),
       });
     }
@@ -1220,7 +1243,20 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
     ORDER BY created_at DESC,id DESC LIMIT 1
   `;
   const recentBotReply = recentOutgoing?.created_at && (Date.now() - new Date(recentOutgoing.created_at).getTime()) < 10 * 60 * 1000;
-  if (conversation?.handoff_active || (conversation?.assigned_to && conversation.assigned_to !== "Unassigned")) {
+  const resumeBotRequested = /^(resume|resume bot|bot on|enable bot|start bot|automated replies)$/i.test(command);
+  if (resumeBotRequested) {
+    await sql`
+      UPDATE whatsapp_conversations
+      SET handoff_active=FALSE, handoff_reason=NULL, assigned_to='Unassigned',
+          state='idle', updated_at=NOW()
+      WHERE whatsapp_number=${phone}
+    `;
+    await sql`
+      INSERT INTO whatsapp_bot_events (whatsapp_number,event_type,event_data)
+      VALUES (${phone},'automation_resumed',${JSON.stringify({ source: "customer_whatsapp" })}::jsonb)
+    `;
+    reply = "Automated replies are now enabled for this chat. Send your question or type MENU to see our services.";
+  } else if (conversation?.handoff_active || (conversation?.assigned_to && conversation.assigned_to !== "Unassigned")) {
     reply = "NO_REPLY";
   } else if (isAcknowledgement(incomingText) && recentBotReply) {
     await saveConversation(sql, phone, customerName, state);
