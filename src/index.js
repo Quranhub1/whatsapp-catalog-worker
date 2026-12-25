@@ -741,7 +741,7 @@ async function handleAdminRequest(request, env, sql) {
     await sql`INSERT INTO whatsapp_staff_sessions(token_hash,staff_id,expires_at) VALUES(${await sha256Hex(token)},${member.id},NOW()+INTERVAL '12 hours')`;
     return Response.json({success:true,token,staff:{id:member.id,name:member.name,role:member.role}});
   }
-  const supplied = request.headers.get("authorization")?.replace(/^Bearer\\s+/i, "") || "";
+  const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") || "";
   const key = request.headers.get("x-admin-api-key") || supplied;
   const isAdmin = !!env.ADMIN_API_KEY && constantTimeEqual(key,env.ADMIN_API_KEY);
   let staffUser = null;
@@ -1062,7 +1062,7 @@ async function handleAdminRequest(request, env, sql) {
       return Response.json({ success: true, payment: rows[0] }, { status: 201 });
     }
     if (url.pathname === "/admin/staff/logout") {
-      const token = request.headers.get("authorization")?.replace(/^Bearer\\s+/i,"") || "";
+      const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i,"") || "";
       await sql`DELETE FROM whatsapp_staff_sessions WHERE token_hash=${await sha256Hex(token)}`;
       return Response.json({success:true});
     }
