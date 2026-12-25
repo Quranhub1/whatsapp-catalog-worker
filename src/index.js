@@ -710,7 +710,20 @@ async function handleAdminRequest(request, env, sql) {
   const supplied = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "")
     || request.headers.get("x-admin-api-key") || "";
   if (!constantTimeEqual(supplied, env.ADMIN_API_KEY)) return Response.json({ error: "Unauthorized" }, { status: 401 });
+  await sql`CREATE TABLE IF NOT EXISTS whatsapp_staff (
+    id BIGSERIAL PRIMARY KEY, name VARCHAR(100) NOT NULL,
+    email VARCHAR(254) NOT NULL UNIQUE,
+    role VARCHAR(30) NOT NULL DEFAULT 'sales_agent'
+      CHECK (role IN ('supervisor','sales_agent','support_agent')),
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`;
   const url = new URL(request.url);
+  if (request.method === "GET" && url.pathname === "/admin/staff") {
+    const staff = await sql`SELECT id,name,email,role,is_active,created_at FROM whatsapp_staff ORDER BY is_active DESC,name ASC`;
+    return Response.json({ staff });
+  }
   if (request.method === "GET" && url.pathname === "/admin/overview") {
     const [enquiries, handoffs, conversations, events] = await Promise.all([
       sql`SELECT status, COUNT(*)::int AS count FROM whatsapp_sales_enquiries GROUP BY status`,
@@ -827,6 +840,31 @@ async function handleAdminRequest(request, env, sql) {
   if (request.method === "POST") {
     let input;
     try { input = await request.json(); } catch { return Response.json({ error: "Invalid JSON" }, { status: 400 }); }
+    if (url.pathname === "/admin/staff") {
+      const name = typeof input.name === "string" ? input.name.trim().replace(/\s+/g," ").slice(0,100) : "";
+      const email = typeof input.email === "string" ? input.email.trim().toLowerCase().slice(0,254) : "";
+      const role = ["supervisor","sales_agent","support_agent"].includes(input.role) ? input.role : "sales_agent";
+      if (!name || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return Response.json({ error: "Enter a staff name and valid email address." }, { status: 400 });
+      try {
+        const rows = await sql`INSERT INTO whatsapp_staff(name,email,role) VALUES(${name},${email},${role}) RETURNING id,name,email,role,is_active,created_at`;
+        return Response.json({ success: true, staff: rows[0] }, { status: 201 });
+      } catch (error) {
+        if (String(error).includes("whatsapp_staff_email_key")) return Response.json({ error: "That email address is already registered." }, { status: 409 });
+        throw error;
+      }
+    }
+    if (url.pathname === "/admin/staff/update") {
+      const id = Number(input.id), active = input.is_active !== false;
+      const role = ["supervisor","sales_agent","support_agent"].includes(input.role) ? input.role : null;
+      if (!Number.isSafeInteger(id) || id <= 0) return Response.json({ error: "A valid staff ID is required." }, { status: 400 });
+      const rows = await sql`UPDATE whatsapp_staff SET is_active=${active},role=COALESCE(${role},role),updated_at=NOW() WHERE id=${id} RETURNING id,name,email,role,is_active`;
+      if (!rows.length) return Response.json({ error: "Staff member not found." }, { status: 404 });
+      if (!active) {
+        await sql`UPDATE whatsapp_conversations SET assigned_to='Unassigned',updated_at=NOW() WHERE assigned_to=${rows[0].name}`;
+        await sql`UPDATE whatsapp_sales_enquiries SET assigned_to='Unassigned',updated_at=NOW() WHERE assigned_to=${rows[0].name}`;
+      }
+      return Response.json({ success: true, staff: rows[0] });
+    }
     if (url.pathname === "/admin/quotes") {
       const enquiryId = Number(input.enquiry_id);
       if (!Number.isSafeInteger(enquiryId) || enquiryId <= 0) return Response.json({ error: "A valid enquiry is required." }, { status: 400 });
@@ -1048,6 +1086,10 @@ async function handleAdminRequest(request, env, sql) {
     if (url.pathname === "/admin/enquiries/update") {
       const id = Number(input.id);
       const notes = typeof input.internal_notes === "string" ? input.internal_notes.slice(0,5000) : "";
+      if (assigned && assigned !== "Unassigned") {
+        const [member] = await sql`SELECT id FROM whatsapp_staff WHERE name=${assigned} AND is_active=TRUE LIMIT 1`;
+        if (!member) return Response.json({ error: "Select an active staff member from the staff list." }, { status: 400 });
+      }
       const assigned = typeof input.assigned_to === "string" ? input.assigned_to.trim().slice(0,100) : "Unassigned";
       if (!Number.isSafeInteger(id) || id <= 0) return Response.json({ error: "A valid enquiry ID is required." }, { status: 400 });
       const rows = await sql`UPDATE whatsapp_sales_enquiries SET internal_notes=${notes},assigned_to=${assigned || "Unassigned"},updated_at=NOW() WHERE id=${id} RETURNING id`;
@@ -1057,6 +1099,10 @@ async function handleAdminRequest(request, env, sql) {
     if (url.pathname === "/admin/conversations/assign") {
       const phone = typeof input.phone === "string" ? input.phone.replace(/\D/g, "") : "";
       const assigned = typeof input.assigned_to === "string" ? input.assigned_to.trim().slice(0,100) : "Unassigned";
+      if (assigned && assigned !== "Unassigned") {
+        const [member] = await sql`SELECT id FROM whatsapp_staff WHERE name=${assigned} AND is_active=TRUE LIMIT 1`;
+        if (!member) return Response.json({ error: "Select an active staff member from the staff list." }, { status: 400 });
+      }
       if (!/^\d{8,15}$/.test(phone)) return Response.json({ error: "A valid WhatsApp number is required." }, { status: 400 });
       const rows = await sql`UPDATE whatsapp_conversations SET assigned_to=${assigned || "Unassigned"},updated_at=NOW() WHERE whatsapp_number=${phone} RETURNING whatsapp_number,assigned_to`;
       if (!rows.length) return Response.json({ error: "Conversation not found." }, { status: 404 });
