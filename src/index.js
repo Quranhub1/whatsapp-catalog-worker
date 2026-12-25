@@ -375,7 +375,7 @@ async function flushInboundBatch(sql, phone, env) {
     const items = Array.isArray(batch.pending_messages) ? batch.pending_messages : [];
     const texts = items.map((item) => String(item.text || "").trim()).filter(Boolean);
     if (!texts.length) return;
-    const combinedText = texts.join("\\n");
+    const combinedText = texts.join("\n");
     const synthetic = {
       from: phone,
       id: "batch-" + phone + "-" + batch.generation,
