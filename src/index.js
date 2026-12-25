@@ -725,6 +725,7 @@ async function handleAdminRequest(request, env, sql) {
   )`;
   await sql`ALTER TABLE whatsapp_staff ADD COLUMN IF NOT EXISTS password_salt TEXT`;
   await sql`ALTER TABLE whatsapp_staff ADD COLUMN IF NOT EXISTS password_hash TEXT`;
+  await sql`ALTER TABLE whatsapp_staff ALTER COLUMN email DROP NOT NULL`;
   await sql`CREATE TABLE IF NOT EXISTS whatsapp_staff_sessions (
     token_hash TEXT PRIMARY KEY, staff_id BIGINT NOT NULL REFERENCES whatsapp_staff(id) ON DELETE CASCADE,
     expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
