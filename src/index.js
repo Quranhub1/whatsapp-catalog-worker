@@ -348,40 +348,60 @@ async function deliverWhatsAppReply(sql, phoneNumberId, phone, body, env, dedupe
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function flushInboundBatch(sql, phone, env) {
-  const [batch] = await sql`
-    UPDATE whatsapp_inbound_batches
-    SET processed_generation=generation, pending_messages='[]'::jsonb,
-        processing_started_at=NOW(), updated_at=NOW()
-    WHERE whatsapp_number=${phone}
-      AND generation > processed_generation
-      AND updated_at <= NOW() - INTERVAL '3 seconds'
-    RETURNING generation, pending_messages, customer_name, phone_number_id
+  const lockToken = crypto.randomUUID();
+  const [lock] = await sql`
+    INSERT INTO whatsapp_conversation_locks (whatsapp_number, lock_token, locked_until)
+    VALUES (${phone}, ${lockToken}, NOW() + INTERVAL '60 seconds')
+    ON CONFLICT (whatsapp_number) DO UPDATE SET
+      lock_token=EXCLUDED.lock_token,
+      locked_until=EXCLUDED.locked_until
+    WHERE whatsapp_conversation_locks.locked_until < NOW()
+    RETURNING whatsapp_number
   `;
-  if (!batch) return;
+  if (!lock) return;
 
-  const items = Array.isArray(batch.pending_messages) ? batch.pending_messages : [];
-  const texts = items.map((item) => String(item.text || "").trim()).filter(Boolean);
-  if (!texts.length) return;
-  const combinedText = texts.join("\n");
-  const synthetic = {
-    from: phone,
-    id: "batch-" + phone + "-" + batch.generation,
-    type: "text",
-    text: { body: combinedText.slice(0, 3500) },
-    customerName: batch.customer_name || "",
-    dedupeKey: "batch:" + phone + ":" + batch.generation,
-  };
   try {
-    await processCustomerMessage(sql, synthetic, env, batch.phone_number_id);
-    const durableSignal = texts.some((text) => /\\b(remember|my business|our business|i own|i run|we are|my project|our project|i need|we need|my budget|our budget|prefer|my name is|i am called)\\b/i.test(text));
-    const [memoryCount] = await sql`SELECT COUNT(*)::int AS count FROM whatsapp_messages WHERE whatsapp_number=${phone} AND direction='incoming'`;
-    if (durableSignal || (memoryCount?.count || 0) % 5 === 0) {
-      await extractCustomerMemories(sql, phone, env);
+    const [batch] = await sql`
+      UPDATE whatsapp_inbound_batches
+      SET processed_generation=generation, pending_messages='[]'::jsonb,
+          processing_started_at=NOW(), updated_at=NOW()
+      WHERE whatsapp_number=${phone}
+        AND generation > processed_generation
+        AND updated_at <= NOW() - INTERVAL '3 seconds'
+      RETURNING generation, pending_messages, customer_name, phone_number_id
+    `;
+    if (!batch) return;
+
+    const items = Array.isArray(batch.pending_messages) ? batch.pending_messages : [];
+    const texts = items.map((item) => String(item.text || "").trim()).filter(Boolean);
+    if (!texts.length) return;
+    const combinedText = texts.join("\\n");
+    const synthetic = {
+      from: phone,
+      id: "batch-" + phone + "-" + batch.generation,
+      type: "text",
+      text: { body: combinedText.slice(0, 3500) },
+      customerName: batch.customer_name || "",
+      dedupeKey: "batch:" + phone + ":" + batch.generation,
+    };
+    try {
+      await processCustomerMessage(sql, synthetic, env, batch.phone_number_id);
+      const durableSignal = texts.some((text) => /\\b(remember|my business|our business|i own|i run|we are|my project|our project|i need|we need|my budget|our budget|prefer|my name is|i am called)\\b/i.test(text));
+      const [memoryCount] = await sql`SELECT COUNT(*)::int AS count FROM whatsapp_messages WHERE whatsapp_number=${phone} AND direction='incoming'`;
+      if (durableSignal || (memoryCount?.count || 0) % 5 === 0) {
+        await extractCustomerMemories(sql, phone, env);
+      }
+    } catch (error) {
+      console.error("Failed to process consolidated WhatsApp batch", {
+        phone, generation: batch.generation, error: String(error),
+      });
     }
-  } catch (error) {
-    console.error("Failed to process consolidated WhatsApp batch", {
-      phone, generation: batch.generation, error: String(error),
-    });
+  } finally {
+    await sql`
+      UPDATE whatsapp_conversation_locks
+      SET locked_until=NOW(), updated_at=NOW()
+      WHERE whatsapp_number=${phone} AND lock_token=${lockToken}
+    `;
   }
 }
 
