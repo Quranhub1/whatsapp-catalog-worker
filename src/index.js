@@ -1063,8 +1063,8 @@ async function handleAdminRequest(request, env, sql) {
       return Response.json({ success: true, conversation: rows[0] });
     }
     if (url.pathname === "/admin/conversations/unassign") {
-      const phone = typeof input.phone === "string" ? input.phone.replace(/\\D/g, "") : "";
-      if (!/^\\d{8,15}$/.test(phone)) return Response.json({ error: "A valid WhatsApp number is required." }, { status: 400 });
+      const phone = typeof input.phone === "string" ? input.phone.replace(/\D/g, "") : "";
+      if (!/^\d{8,15}$/.test(phone)) return Response.json({ error: "A valid WhatsApp number is required." }, { status: 400 });
       const rows = await sql`
         UPDATE whatsapp_conversations
         SET assigned_to='Unassigned', handoff_active=FALSE, handoff_reason=NULL,
