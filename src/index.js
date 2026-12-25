@@ -386,7 +386,7 @@ async function flushInboundBatch(sql, phone, env) {
     };
     try {
       await processCustomerMessage(sql, synthetic, env, batch.phone_number_id);
-      const durableSignal = texts.some((text) => /\\b(remember|my business|our business|i own|i run|we are|my project|our project|i need|we need|my budget|our budget|prefer|my name is|i am called)\\b/i.test(text));
+      const durableSignal = texts.some((text) => /\b(remember|my business|our business|i own|i run|we are|my project|our project|i need|we need|my budget|our budget|prefer|my name is|i am called)\b/i.test(text));
       const [memoryCount] = await sql`SELECT COUNT(*)::int AS count FROM whatsapp_messages WHERE whatsapp_number=${phone} AND direction='incoming'`;
       if (durableSignal || (memoryCount?.count || 0) % 5 === 0) {
         await extractCustomerMemories(sql, phone, env);
