@@ -289,6 +289,98 @@ async function saveWhatsAppMessage(sql, phone, direction, messageText, messageId
   `;
 }
 
+async function deliverWhatsAppReply(sql, phoneNumberId, phone, body, env, dedupeKey) {
+  // Persist the intent first. A unique key makes concurrent attempts converge
+  // on one outbound job rather than sending twice.
+  const [job] = await sql`
+    INSERT INTO whatsapp_outbox (dedupe_key, whatsapp_number, phone_number_id, message_text, status)
+    VALUES (${dedupeKey}, ${phone}, ${phoneNumberId}, ${body.slice(0, 4096)}, 'pending')
+    ON CONFLICT (dedupe_key) DO NOTHING
+    RETURNING id
+  `;
+  if (!job) return;
+
+  const [claimed] = await sql`
+    UPDATE whatsapp_outbox
+    SET status='sending', attempts=attempts+1, started_at=NOW(), updated_at=NOW()
+    WHERE id=${job.id} AND status='pending'
+    RETURNING id, message_text
+  `;
+  if (!claimed) return;
+
+  let result;
+  try {
+    result = await sendWhatsAppMessage(
+      phoneNumberId, env.WHATSAPP_ACCESS_TOKEN, phone, claimed.message_text, env,
+    );
+  } catch (error) {
+    // A network timeout can occur after Meta accepted the message. Mark it
+    // uncertain and do not automatically resend it.
+    await sql`
+      UPDATE whatsapp_outbox
+      SET status='uncertain', last_error=${String(error).slice(0, 1000)}, updated_at=NOW()
+      WHERE id=${claimed.id} AND status='sending'
+    `;
+    console.error("WhatsApp outbound result is uncertain", { outboxId: claimed.id });
+    return;
+  }
+
+  if (!result.ok) {
+    await sql`
+      UPDATE whatsapp_outbox
+      SET status='failed', last_error=${String(result.error || "Meta rejected the message").slice(0, 1000)},
+          updated_at=NOW()
+      WHERE id=${claimed.id} AND status='sending'
+    `;
+    await sql`INSERT INTO whatsapp_bot_events (whatsapp_number,event_type,event_data) VALUES (${phone},'message_send_failed',${JSON.stringify({ status: result.status, outbox_id: claimed.id })}::jsonb)`;
+    return;
+  }
+
+  await sql`
+    UPDATE whatsapp_outbox
+    SET status='sent', provider_message_id=${result.messageId}, sent_at=NOW(), updated_at=NOW()
+    WHERE id=${claimed.id}
+  `;
+  await saveWhatsAppMessage(sql, phone, "outgoing", claimed.message_text, result.messageId, "text");
+  await sql`INSERT INTO whatsapp_bot_events (whatsapp_number,event_type,event_data) VALUES (${phone},'message_sent',${JSON.stringify({ outbox_id: claimed.id })}::jsonb)`;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function flushInboundBatch(sql, phone, env) {
+  const [batch] = await sql`
+    UPDATE whatsapp_inbound_batches
+    SET processed_generation=generation, pending_messages='[]'::jsonb,
+        processing_started_at=NOW(), updated_at=NOW()
+    WHERE whatsapp_number=${phone}
+      AND generation > processed_generation
+      AND updated_at <= NOW() - INTERVAL '3 seconds'
+    RETURNING generation, pending_messages, customer_name, phone_number_id
+  `;
+  if (!batch) return;
+
+  const items = Array.isArray(batch.pending_messages) ? batch.pending_messages : [];
+  const texts = items.map((item) => String(item.text || "").trim()).filter(Boolean);
+  if (!texts.length) return;
+  const combinedText = texts.join("\\n");
+  const last = items[items.length - 1] || {};
+  const synthetic = {
+    from: phone,
+    id: "batch-" + phone + "-" + batch.generation,
+    type: "text",
+    text: { body: combinedText.slice(0, 3500) },
+    customerName: batch.customer_name || "",
+    dedupeKey: "batch:" + phone + ":" + batch.generation,
+  };
+  try {
+    await processCustomerMessage(sql, synthetic, env, batch.phone_number_id);
+  } catch (error) {
+    console.error("Failed to process consolidated WhatsApp batch", {
+      phone, generation: batch.generation, error: String(error),
+    });
+  }
+}
+
 async function listOfferings(sql) {
   const rows = await sql`
     SELECT p.name, p.description, p.item_type, p.price, p.currency,
@@ -1187,27 +1279,10 @@ async function processCustomerMessage(sql, message, env, phoneNumberId) {
       || "Thanks for your message. Could you tell me a little more about what you would like to know?";
   }
 
-  const result = await sendWhatsAppMessage(
-    phoneNumberId,
-    env.WHATSAPP_ACCESS_TOKEN,
-    phone,
-    reply,
-    env,
+  await deliverWhatsAppReply(
+    sql, phoneNumberId, phone, reply, env,
+    message.dedupeKey || ("inbound:" + String(message.id || phone + ":" + Date.now())),
   );
-  if (!result.ok) {
-    console.error("Catalogue reply was not delivered", { messageId: message.id, status: result.status });
-    await sql`INSERT INTO whatsapp_bot_events (whatsapp_number,event_type,event_data) VALUES (${phone},'message_send_failed',${JSON.stringify({ status: result.status })}::jsonb)`;
-  } else {
-    await saveWhatsAppMessage(
-      sql,
-      phone,
-      "outgoing",
-      reply,
-      result.messageId,
-      "text",
-    );
-    await sql`INSERT INTO whatsapp_bot_events (whatsapp_number,event_type,event_data) VALUES (${phone},'message_sent','{}'::jsonb)`;
-  }
 }
 
 async function handleIncomingWebhook(payload, env) {
@@ -1257,18 +1332,20 @@ async function handleIncomingWebhook(payload, env) {
           );
           await sql`INSERT INTO whatsapp_bot_events (whatsapp_number,event_type,event_data) VALUES (${from},'message_received',${JSON.stringify({ type: incoming.type || "text" })}::jsonb)`;
 
-          const durableSignal = /\b(remember|my business|our business|i own|i run|we are|my project|our project|i need|we need|my budget|our budget|prefer|my name is|i am called)\b/i.test(incomingText);
-          const [memoryCount] = await sql`SELECT COUNT(*)::int AS count FROM whatsapp_messages WHERE whatsapp_number=${from} AND direction='incoming'`;
-          if (durableSignal || (memoryCount?.count || 0) % 5 === 0) {
-            await extractCustomerMemories(sql, from, env);
-          }
-
-          await processCustomerMessage(
-            sql,
-            { ...incoming, customerName },
-            env,
-            phoneNumberId,
-          );
+          await sql`
+            INSERT INTO whatsapp_inbound_batches
+              (whatsapp_number, phone_number_id, customer_name, pending_messages, generation, updated_at)
+            VALUES
+              (${from}, ${phoneNumberId}, ${customerName || null},
+               ${JSON.stringify([{ id: incoming.id, text: incomingText, type: incoming.type || "text" }])}::jsonb,
+               1, NOW())
+            ON CONFLICT (whatsapp_number) DO UPDATE SET
+              phone_number_id=EXCLUDED.phone_number_id,
+              customer_name=COALESCE(EXCLUDED.customer_name, whatsapp_inbound_batches.customer_name),
+              pending_messages=whatsapp_inbound_batches.pending_messages || EXCLUDED.pending_messages,
+              generation=whatsapp_inbound_batches.generation + 1,
+              updated_at=NOW()
+          `;
         } catch (error) {
           console.error("Failed to process incoming WhatsApp message", {
             messageId: incoming.id,
@@ -1277,6 +1354,21 @@ async function handleIncomingWebhook(payload, env) {
         }
       }
     }
+  }
+
+  // Debounce rapid customer messages into one conversational turn. Each
+  // webhook invocation waits briefly; only the latest quiet batch can claim.
+  const recipients = new Set();
+  for (const entry of payload.entry || []) {
+    for (const change of entry.changes || []) {
+      for (const incoming of change.value?.messages || []) {
+        if (incoming.from && getMessageText(incoming)) recipients.add(incoming.from);
+      }
+    }
+  }
+  for (const phone of recipients) {
+    await sleep(3500);
+    await flushInboundBatch(sql, phone, env);
   }
 }
 
