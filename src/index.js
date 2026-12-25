@@ -374,6 +374,7 @@ async function flushInboundBatch(sql, phone, env) {
     RETURNING whatsapp_number
   `;
   if (!lock) return;
+  let batchFailed = false;
 
   try {
     // Keep queued messages until processing succeeds; never discard on failure.
@@ -425,6 +426,7 @@ async function flushInboundBatch(sql, phone, env) {
         await extractCustomerMemories(sql, phone, env);
       }
     } catch (error) {
+      batchFailed = true;
       // Retain the unprocessed batch so a later webhook can retry it.
       await sql`
         UPDATE whatsapp_inbound_batches SET processing_started_at=NULL
@@ -446,7 +448,7 @@ async function flushInboundBatch(sql, phone, env) {
       FROM whatsapp_inbound_batches
       WHERE whatsapp_number=${phone}
     `;
-    if (pending?.has_pending && pending?.is_ready) {
+    if (!batchFailed && pending?.has_pending && pending?.is_ready) {
       await flushInboundBatch(sql, phone, env);
     }
   }
