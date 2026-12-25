@@ -402,6 +402,15 @@ async function flushInboundBatch(sql, phone, env) {
       SET locked_until=NOW(), updated_at=NOW()
       WHERE whatsapp_number=${phone} AND lock_token=${lockToken}
     `;
+    const [pending] = await sql`
+      SELECT generation > processed_generation AS has_pending,
+             updated_at <= NOW() - INTERVAL '3 seconds' AS is_ready
+      FROM whatsapp_inbound_batches
+      WHERE whatsapp_number=${phone}
+    `;
+    if (pending?.has_pending && pending?.is_ready) {
+      await flushInboundBatch(sql, phone, env);
+    }
   }
 }
 
