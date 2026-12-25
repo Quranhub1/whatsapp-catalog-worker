@@ -882,7 +882,7 @@ async function handleAdminRequest(request, env, sql) {
     try { input = await request.json(); } catch { return Response.json({ error: "Invalid JSON" }, { status: 400 }); }
     if (url.pathname === "/admin/staff") {
       const name = typeof input.name === "string" ? input.name.trim().replace(/\s+/g," ").slice(0,100) : "";
-      const email = typeof input.email === "string" ? input.email.trim().toLowerCase().slice(0,254) : "";
+      const email = typeof input.email === "string" && input.email.trim() ? input.email.trim().toLowerCase().slice(0,254) : null;
       const password = typeof input.password === "string" ? input.password : "";
       if (password.length < 8 || password.length > 256) return Response.json({error:"Staff passwords must be at least 8 characters."},{status:400});
       const passwordSalt = crypto.randomUUID();
