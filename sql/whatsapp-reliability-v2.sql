@@ -43,3 +43,11 @@ CREATE INDEX IF NOT EXISTS whatsapp_outbox_recipient_idx
 -- Keep inbound idempotency durable and searchable.
 CREATE INDEX IF NOT EXISTS whatsapp_processed_messages_date_idx
   ON whatsapp_processed_messages (processed_at DESC);
+
+-- Per-customer lease prevents overlapping AI turns for the same WhatsApp chat.
+CREATE TABLE IF NOT EXISTS whatsapp_conversation_locks (
+  whatsapp_number VARCHAR(20) PRIMARY KEY,
+  lock_token TEXT NOT NULL,
+  locked_until TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
