@@ -270,14 +270,18 @@ function normalizeCommand(value) {
 }
 
 function cleanWhatsAppText(value) {
-  return String(value || "").replace(/[\\t ]+([,!.?;:])/g, "$1")
-    .replace(/\\n[\\t ]+([,!.?;:])/g, "$1").replace(/[ \\t]+\\n/g, "\\n")
-    .replace(/\\n{3,}/g, "\\n\\n").trim().slice(0, 4096);
+  return String(value || "").replace(/[\t ]+([,!.?;:])/g, "$1")
+    .replace(/\n[\t ]+([,!.?;:])/g, "$1").replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n").trim().slice(0, 4096);
 }
 
 function isAcknowledgement(value) {
-  const text = normalizeCommand(value).replace(/[\\p{Extended_Pictographic}\\uFE0F\\u200D]/gu, "").replace(/[\\s.,!?;:]+/g, " ").trim();
-  return /^(ok|okay|k|oh|ohh|ohhh|alright|all right|noted|cool|nice|great|thanks|thank you|thank u|thx|understood|sure|yes|yep|yeah|done|fine)$/.test(text);
+  const chunks = String(value || "").split(/\n+/).map((part) => part.trim()).filter(Boolean);
+  if (!chunks.length) return false;
+  return chunks.every((part) => {
+    const text = normalizeCommand(part).replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, "").replace(/[\s.,!?;:]+/g, " ").trim();
+    return !text || /^(ok|okay|k|oh|ohh|ohhh|alright|all right|noted|cool|nice|great|thanks|thank you|thank u|thx|understood|sure|yes|yep|yeah|done|fine)$/.test(text);
+  });
 }
 
 async function saveConversation(sql, phone, name, state) {
